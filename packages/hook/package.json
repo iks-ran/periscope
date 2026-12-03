@@ -1,0 +1,17 @@
+{
+  "name": "@periscope/hook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./adapters": "./src/adapters.ts"
+  },
+  "dependencies": {
+    "@periscope/shared": "*"
+  },
+  "devDependencies": {
+    "@periscope/daemon": "*"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@periscope/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "periscope": "./src/periscope.ts"
+  },
+  "dependencies": {
+    "@periscope/hook": "*",
+    "@periscope/daemon": "*",
+    "@periscope/hub": "*"
+  },
+  "license": "MIT"
+}

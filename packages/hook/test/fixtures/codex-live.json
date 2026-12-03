@@ -1,0 +1,131 @@
+{
+ "_source": "Recorded from Codex CLI 2026-12-03 (interactive, hooks trusted via /hooks), paths sanitized",
+ "events": [
+  {
+   "event": "UserPromptSubmit",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6a-85f4-7f51-859e-2c4e6849ece1",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "prompt": "hi"
+   }
+  },
+  {
+   "event": "Stop",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6a-85f4-7f51-859e-2c4e6849ece1",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "Stop",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "stop_hook_active": false,
+    "last_assistant_message": "Hi again! What would you like to do?"
+   }
+  },
+  {
+   "event": "UserPromptSubmit",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6a-fea8-7870-becc-c48d2fdd1644",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "prompt": "use the tool to ask me a question, and ask the approval for nvidia-smi"
+   }
+  },
+  {
+   "event": "PostToolUse",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6a-fea8-7870-becc-c48d2fdd1644",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "nvidia-smi"
+    },
+    "tool_response": "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver. Make sure that the latest NVIDIA driver is installed and running.\n\n",
+    "tool_use_id": "exec-38ba7081-91e3-41c9-8d49-6992de4d082e"
+   }
+  },
+  {
+   "event": "Stop",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6a-fea8-7870-becc-c48d2fdd1644",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "Stop",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "stop_hook_active": false,
+    "last_assistant_message": "Approval was requested to run `nvidia-smi`. It ran, but the NVIDIA driver could not be reached."
+   }
+  },
+  {
+   "event": "UserPromptSubmit",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6d-c99b-7873-b420-74b55995c606",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "UserPromptSubmit",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "prompt": "ask me a question, `please use the system tool`"
+   }
+  },
+  {
+   "event": "PostToolUse",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6d-c99b-7873-b420-74b55995c606",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "PostToolUse",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "tool_name": "request_user_input_async",
+    "tool_input": {
+     "questions": [
+      {
+       "title": "Favorite color",
+       "options": [
+        "Blue",
+        "Green",
+        "Red"
+       ]
+      }
+     ]
+    },
+    "tool_response": "{\"accepted\":true}",
+    "tool_use_id": "call_621d3377989248c8a5ba96047b7741d9"
+   }
+  },
+  {
+   "event": "Stop",
+   "payload": {
+    "session_id": "01a23b4c-f427-77c3-b543-e787f7af9d73",
+    "turn_id": "01a23b6d-c99b-7873-b420-74b55995c606",
+    "transcript_path": "/home/user/.codex/sessions/2026/12/03/rollout-2026-12-03T18-47-08-01a23b4c-f427-77c3-b543-e787f7af9d73.jsonl",
+    "cwd": "/ws/codex-ws",
+    "hook_event_name": "Stop",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "stop_hook_active": false,
+    "last_assistant_message": "I asked: \u201cWhat\u2019s your favorite color?\u201d"
+   }
+  }
+ ]
+}

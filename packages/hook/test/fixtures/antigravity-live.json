@@ -1,0 +1,164 @@
+{
+ "_source": "Recorded from agy CLI (Antigravity) 2026-12-03, paths sanitized",
+ "events": [
+  {
+   "event": "SessionStart",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "hookEventName": "SessionStart",
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "PreInvocation",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 1,
+    "invocationNum": 0,
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "PreToolUse",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "hookEventName": "PreToolUse",
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "stepIdx": 2,
+    "toolCall": {
+     "args": {
+      "Path": "/ws/agy-ws/hello.txt"
+     },
+     "id": "call_2339463509026471377",
+     "name": "read_file"
+    },
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "PostToolUse",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "error": "",
+    "hookEventName": "PostToolUse",
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "result": "Created At: 2026-12-03T18:39:51+09:00\nCompleted At: 2026-12-03T18:39:52+09:00\nShowing lines 1-1 of 1\n1: hello from periscope",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "stepIdx": 2,
+    "toolCall": {
+     "args": {
+      "Path": "/ws/agy-ws/hello.txt"
+     },
+     "id": "call_2339463509026471377",
+     "name": "read_file"
+    },
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "PostInvocation",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "hookEventName": "PostInvocation",
+    "initialNumSteps": 1,
+    "invocationNum": 0,
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "PreInvocation",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "hookEventName": "PreInvocation",
+    "initialNumSteps": 3,
+    "invocationNum": 1,
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "PostInvocation",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "hookEventName": "PostInvocation",
+    "initialNumSteps": 3,
+    "invocationNum": 1,
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  },
+  {
+   "event": "Stop",
+   "payload": {
+    "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "continuationActive": false,
+    "conversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "cwd": "/ws/agy-ws",
+    "error": "",
+    "executionNum": 0,
+    "fullyIdle": true,
+    "hookEventName": "Stop",
+    "lastUserInput": "Read the file hello.txt in this workspace and reply with its exact contents.",
+    "modelName": "gemini-4-hydrogen-high",
+    "rootConversationId": "863b1f89-e15f-4d40-96b1-299a3bbdfa3a",
+    "terminationReason": "NO_TOOL_CALL",
+    "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/863b1f89-e15f-4d40-96b1-299a3bbdfa3a/.system_generated/logs/transcript_full.jsonl",
+    "workspacePaths": [
+     "/ws/agy-ws"
+    ]
+   }
+  }
+ ]
+}

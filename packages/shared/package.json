@@ -1,0 +1,14 @@
+{
+  "name": "@periscope/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./protocol": "./src/protocol.ts",
+    "./redact": "./src/redact.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "license": "MIT"
+}

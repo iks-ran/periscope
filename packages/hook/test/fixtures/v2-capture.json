@@ -1,0 +1,225 @@
+{
+  "claude-code PreToolUse Bash": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "permission_mode": "auto",
+    "effort": {
+      "level": "<level>"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "<command>",
+      "description": "<description>"
+    },
+    "tool_use_id": "<tool_use_id>"
+  },
+  "claude-code SubagentStart": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "agent_id": "<agent_id>",
+    "agent_type": "Explore",
+    "hook_event_name": "SubagentStart"
+  },
+  "claude-code PreToolUse AskUserQuestion": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "permission_mode": "auto",
+    "effort": {
+      "level": "<level>"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "<question>",
+          "header": "<header>",
+          "options": [
+            {
+              "label": "<label>",
+              "description": "<description>"
+            },
+            {
+              "label": "<label>",
+              "description": "<description>"
+            }
+          ],
+          "multiSelect": false
+        }
+      ]
+    },
+    "tool_use_id": "<tool_use_id>"
+  },
+  "claude-code PostToolUse AskUserQuestion": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "permission_mode": "auto",
+    "effort": {
+      "level": "<level>"
+    },
+    "hook_event_name": "PostToolUse",
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+      "questions": [
+        {
+          "question": "<question>",
+          "header": "<header>",
+          "options": [
+            {
+              "label": "<label>",
+              "description": "<description>"
+            },
+            {
+              "label": "<label>",
+              "description": "<description>"
+            }
+          ],
+          "multiSelect": false
+        }
+      ],
+      "answers": {
+        "To capture compaction payloads, someone has to run /compact, and I can't trigger it myself. Where should that happen? (This question also captures an AskUserQuestion payload.)": "<To capture compaction payloads, someone has to run /compact, and I can't trigger it myself. Where should that happen? (This question also captures an AskUserQuestion payload.)>"
+      },
+      "annotations": {}
+    },
+    "tool_response": {
+      "questions": [
+        {
+          "question": "<question>",
+          "header": "<header>",
+          "options": [
+            {
+              "label": "<label>",
+              "description": "<description>"
+            },
+            {
+              "label": "<label>",
+              "description": "<description>"
+            }
+          ],
+          "multiSelect": false
+        }
+      ],
+      "answers": {
+        "To capture compaction payloads, someone has to run /compact, and I can't trigger it myself. Where should that happen? (This question also captures an AskUserQuestion payload.)": "<To capture compaction payloads, someone has to run /compact, and I can't trigger it myself. Where should that happen? (This question also captures an AskUserQuestion payload.)>"
+      },
+      "annotations": {}
+    },
+    "tool_use_id": "<tool_use_id>",
+    "duration_ms": 2
+  },
+  "claude-code SubagentStop": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "permission_mode": "auto",
+    "agent_id": "<agent_id>",
+    "agent_type": "",
+    "effort": {
+      "level": "<level>"
+    },
+    "hook_event_name": "SubagentStop",
+    "stop_hook_active": false,
+    "agent_transcript_path": "/data/agent_transcript_path.jsonl",
+    "last_assistant_message": "<last_assistant_message>",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "claude-code PreCompact": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "hook_event_name": "PreCompact",
+    "trigger": "manual",
+    "custom_instructions": "<custom_instructions>"
+  },
+  "claude-code PostCompact": {
+    "session_id": "<session_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "scratchpad_dir": "<scratchpad_dir>",
+    "prompt_id": "<prompt_id>",
+    "hook_event_name": "PostCompact",
+    "trigger": "manual",
+    "compact_summary": "<compact_summary>"
+  },
+  "codex PreToolUse Bash": {
+    "session_id": "<session_id>",
+    "turn_id": "<turn_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "hook_event_name": "PreToolUse",
+    "model": "<model>",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "<command>"
+    },
+    "tool_use_id": "<tool_use_id>"
+  },
+  "codex PostToolUse collaborationspawn_agent": {
+    "session_id": "<session_id>",
+    "turn_id": "<turn_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "hook_event_name": "PostToolUse",
+    "model": "<model>",
+    "permission_mode": "default",
+    "tool_name": "collaborationspawn_agent",
+    "tool_input": {
+      "task_name": "<task_name>",
+      "model": "<model>",
+      "reasoning_effort": "<reasoning_effort>",
+      "fork_turns": "<fork_turns>",
+      "message": "<message>"
+    },
+    "tool_response": "<tool_response>",
+    "tool_use_id": "<tool_use_id>"
+  },
+  "codex SubagentStart": {
+    "session_id": "<session_id>",
+    "turn_id": "<turn_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "hook_event_name": "SubagentStart",
+    "model": "<model>",
+    "permission_mode": "default",
+    "agent_id": "<agent_id>",
+    "agent_type": "default"
+  },
+  "codex PreCompact": {
+    "session_id": "<session_id>",
+    "turn_id": "<turn_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "hook_event_name": "PreCompact",
+    "model": "<model>",
+    "trigger": "manual"
+  },
+  "codex PostCompact": {
+    "session_id": "<session_id>",
+    "turn_id": "<turn_id>",
+    "transcript_path": "/data/transcript_path.jsonl",
+    "cwd": "/work/proj",
+    "hook_event_name": "PostCompact",
+    "model": "<model>",
+    "trigger": "manual"
+  }
+}

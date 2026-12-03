@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+feedback.md
+
+# Workspace-only MCP config (private host details)
+.mcp.json
+.cc-writes/
+.capture/
+.claude/settings.local.json
+.claude/.cc-writes/
+
+# Private local agent notes (deployment, decisions log)
+CLAUDE.local.md

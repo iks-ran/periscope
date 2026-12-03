@@ -1,0 +1,24 @@
+{
+  "name": "@periscope/hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./config": "./src/config.ts",
+    "./oauth": "./src/oauth.ts",
+    "./registry": "./src/registry.ts",
+    "./mcp-server": "./src/mcp-server.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@periscope/shared": "*",
+    "jose": "^6.2.19",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@periscope/daemon": "*"
+  },
+  "license": "MIT"
+}

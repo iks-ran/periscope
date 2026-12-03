@@ -1,0 +1,116 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex SessionStart",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex UserPromptSubmit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex PostToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex PreCompact",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex PostCompact",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex SubagentStart",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex SubagentStop",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex Stop",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook codex SessionEnd",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

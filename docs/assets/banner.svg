@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 272" width="1200" height="272" role="img" aria-label="periscope — Read-only MCP audit bridge for local coding agents">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1117" />
+      <stop offset="55%" stop-color="#111827" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94a3b8" stroke-opacity="0.06" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="270.5" rx="16" fill="url(#bg)" stroke="#30363d" stroke-width="1.5" />
+  <rect x="1" y="1" width="1198" height="270" rx="16" fill="url(#grid)" />
+
+  <!-- Subtle glow behind icon -->
+  <circle cx="104" cy="136" r="64" fill="#38bdf8" fill-opacity="0.08" />
+
+  <!-- Minimal periscope glyph -->
+  <g transform="translate(56, 78)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="6" y1="98" x2="90" y2="98" stroke="#334155" stroke-width="2.5" stroke-dasharray="5 5" />
+    <path d="M 30 98 L 30 34 Q 30 16 48 16 L 68 16" stroke="url(#accent)" stroke-width="9" />
+    <rect x="64" y="6" width="14" height="20" rx="4" fill="#0f172a" stroke="url(#accent)" stroke-width="3" />
+    <path d="M 85 10 Q 93 16 85 22" stroke="#38bdf8" stroke-opacity="0.75" stroke-width="2.2" />
+    <path d="M 91 5 Q 102 16 91 27" stroke="#818cf8" stroke-opacity="0.45" stroke-width="2" />
+  </g>
+
+  <!-- Title & tagline -->
+  <text x="180" y="102" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="54" font-weight="700" letter-spacing="-1.5">periscope</text>
+  <text x="180" y="142" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="400">Read-only MCP audit bridge for local coding agents.</text>
+  <text x="180" y="172" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13.5">Claude Code · Codex CLI · Antigravity  →  Claude.ai · ChatGPT · Gemini</text>
+
+  <!-- Built-in pill badges (no external badge host dependency) -->
+  <g transform="translate(180, 198)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600">
+    <rect x="0" y="0" width="126" height="26" rx="6" fill="#052e16" stroke="#16a34a" stroke-width="1" />
+    <text x="63" y="17" text-anchor="middle" fill="#86efac">Node.js &gt;= 22.18</text>
+
+    <rect x="136" y="0" width="88" height="26" rx="6" fill="#172554" stroke="#3b82f6" stroke-width="1" />
+    <text x="180" y="17" text-anchor="middle" fill="#93c5fd">Native TS</text>
+
+    <rect x="234" y="0" width="86" height="26" rx="6" fill="#1e293b" stroke="#475569" stroke-width="1" />
+    <text x="277" y="17" text-anchor="middle" fill="#e2e8f0">Tailscale</text>
+
+    <rect x="330" y="0" width="124" height="26" rx="6" fill="#1e1b4b" stroke="#6366f1" stroke-width="1" />
+    <text x="392" y="17" text-anchor="middle" fill="#c7d2fe">MCP · OAuth 2.1</text>
+
+    <rect x="464" y="0" width="52" height="26" rx="6" fill="#1f2937" stroke="#4b5563" stroke-width="1" />
+    <text x="490" y="17" text-anchor="middle" fill="#d1d5db">MIT</text>
+  </g>
+
+  <!-- Right-side mini inspector card -->
+  <g transform="translate(822, 44)">
+    <rect x="0" y="0" width="336" height="184" rx="12" fill="#090d14" stroke="#1e293b" stroke-width="1.5" />
+    <rect x="0" y="0" width="336" height="32" rx="12" fill="#111827" />
+    <rect x="0" y="20" width="336" height="12" fill="#111827" />
+    <line x1="0" y1="32" x2="336" y2="32" stroke="#1e293b" stroke-width="1" />
+
+    <circle cx="18" cy="16" r="4.5" fill="#475569" />
+    <circle cx="33" cy="16" r="4.5" fill="#475569" />
+    <circle cx="48" cy="16" r="4.5" fill="#475569" />
+    <text x="68" y="20" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">periscope · mcp audit</text>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12">
+      <text x="18" y="58" fill="#64748b">timeline</text>
+      <text x="18" y="78" fill="#86efac">#1 Read  sandbox.ts -&gt; OK</text>
+      <text x="18" y="98" fill="#86efac">#2 Bash  "npm test" -&gt; EXIT 0</text>
+      <text x="18" y="118" fill="#fde047">#3 Compact [auto] -&gt; 3.6 KB</text>
+      <text x="18" y="142" fill="#38bdf8">live:   in_flight / questions</text>
+      <text x="18" y="164" fill="#c4b5fd">write:  feedback.md (only)</text>
+    </g>
+  </g>
+</svg>

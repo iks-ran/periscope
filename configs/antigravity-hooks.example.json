@@ -1,0 +1,37 @@
+{
+  "periscope": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook antigravity SessionStart",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook antigravity PreInvocation",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook antigravity PostToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/usr/local/bin/node --disable-warning=ExperimentalWarning /home/you/.local/share/periscope/current/packages/cli/src/periscope.ts hook antigravity Stop",
+        "timeout": 5
+      }
+    ]
+  }
+}
