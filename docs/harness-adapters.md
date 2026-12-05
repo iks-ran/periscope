@@ -80,6 +80,12 @@ Compaction and Codex (captured after the user ran `/compact` and trusted the Cod
 - **Subagents**: each subagent is its own conversation with `rootConversationId` = the parent's id (no `parentConversationId` in payloads). It fires its own SessionStart / PreInvocation / PostToolUse / PostInvocation / Stop(fullyIdle). The parent's tool is `invoke_subagent`; the child reports back with `send_message`. The parent gets an intermediate `Stop` with `fullyIdle:false` while the child still runs. periscope folds child events into the root session (SessionStart/Stop → subagent start/stop, PostToolUse → subagent tool tally).
 - **Compaction**: `/compact` exists only in the interactive TUI (in `-p` it is sent to the model as text); `agy conversations compact` shrinks *idle* conversations on disk. No hook and no transcript marker was found, so compaction is not reported for agy.
 
+### Narration between tool calls (2026-12-05)
+Hooks never carry the text an agent writes between tool calls. The daemon recovers it from the transcript and attaches it to the call that followed it.
+- **Claude Code:** `text` blocks between the previous `tool_use` (or the prompt) and the call's `tool_use` (matched by `tool_use_id`). Fetched at PreToolUse, so a running call shows it. Known gap: Claude Code does not write every text block to the transcript, so some narration is never available.
+- **Codex:** assistant `message` rows with `phase: "commentary"` (`final_answer` is the turn's answer). A hook shell id (`exec-…`) appears only on its `item_completed` row, written when the command ends, and has no link to the model's `call_…` row; rows are in order, though (commentary → call row → its items), so the text goes to the first command of that call. Non-shell calls match by `call_id`.
+- **Antigravity:** a `PLANNER_RESPONSE` with `tool_calls` never has `content` (only private `thinking`, which is not shown). Visible text comes as separate text-only `PLANNER_RESPONSE` steps mid-turn; it goes to the next planner's first call (result step k+1). Fetched by the transcript poller for running calls.
+
 ### Session lifecycle and versions (2026-12-03)
 
 - **Run end vs. session end.** A run ends on Stop (agy: only `fullyIdle:true`). A session has no native end event in agy (Claude Code and Codex have SessionEnd). Policy for every harness: a session with no activity for 12 h is marked `ended`; it is evicted 24 h after its LAST ACTIVITY (not 24 h after being marked ended). A daemon restart clears all in-memory history.

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SessionStore } from "../src/session-store.ts";
+import { agyStepKey, SessionStore } from "../src/session-store.ts";
 import { findOnPath } from "../src/index.ts";
 import { handleRpc, MAX_FEEDBACK_BYTES, MAX_IMAGE_BYTES, sniffImage, type ToolContext } from "../src/tools.ts";
 
@@ -68,6 +68,83 @@ describe("TUI tools", () => {
     expect(JSON.parse(s.input)).toEqual({ command: "npm test" });
     expect(await errCode("expand_run_step", { run_id: "r1", step_id: 9 })).toBe("NOT_FOUND");
     expect(await errCode("expand_run_step", { run_id: "r1", step_id: "1" })).toBe("INVALID_ARGS");
+  });
+
+  it("shows the agent's narration before a step, redacted; expand returns it in full", async () => {
+    const n = new SessionStore({ hostName: "h" });
+    const cwd = root;
+    n.ingest({ harness: "claude-code", kind: "user_prompt", session_id: "n1", cwd, ts: 1, prompt: "go" });
+    const { run } = n.ingest({ harness: "claude-code", kind: "tool_result", session_id: "n1", cwd, ts: 2, tool: { name: "Bash", use_id: "t1", input: { command: "ls" }, output: "a", is_error: false } });
+    const long = `Checking the tree first. key ${secret}\n\n` + "x".repeat(400);
+    n.setNarration("n1", "t1", long);
+    n.setNarration("n1", "t1", "second write ignored");
+    n.setNarration("n1", "unknown", "no such call: kept only in the bounded cache");
+    const r = await handleRpc(n, "n1", "get_run_tui_view", {}, ctx);
+    if (!r.ok) throw new Error("view failed");
+    const tl = (r.result as any).timeline as string[];
+    expect(tl).toHaveLength(2);
+    expect(tl[0]).toMatch(/^   says: "Checking the tree first\. key \[REDACTED\] x+\.\.\."$/);
+    expect(tl[0]!.length).toBeLessThan(220);
+    expect(tl[1]).toMatch(/^#1 Bash/);
+    const e = await handleRpc(n, "n1", "expand_run_step", { run_id: run!.run_id, step_id: 1 }, ctx);
+    if (!e.ok) throw new Error("expand failed");
+    expect((e.result as any).narration).toContain("x".repeat(400));
+    expect((e.result as any).narration).not.toContain(secret);
+    expect((e.result as any).truncated).toBe(false);
+    const cut = await handleRpc(n, "n1", "expand_run_step", { run_id: run!.run_id, step_id: 1, max_chars: 50 }, ctx);
+    if (!cut.ok) throw new Error("expand failed");
+    expect((cut.result as any).narration).toHaveLength(50);
+    expect((cut.result as any).truncated).toBe(true);
+  });
+
+  it("flags narration cut at the storage limit as truncated", async () => {
+    const n = new SessionStore({ hostName: "h" });
+    n.ingest({ harness: "claude-code", kind: "user_prompt", session_id: "n2", cwd: root, ts: 1, prompt: "go" });
+    n.setNarration("n2", "t1", "y".repeat(20_000)); // before the step exists (PreToolUse fetch)
+    const { run } = n.ingest({ harness: "claude-code", kind: "tool_result", session_id: "n2", cwd: root, ts: 2, tool: { name: "Bash", use_id: "t1", input: {}, output: "", is_error: false } });
+    const e = await handleRpc(n, "n2", "expand_run_step", { run_id: run!.run_id, step_id: 1, max_chars: 64 * 1024 }, ctx);
+    if (!e.ok) throw new Error("expand failed");
+    expect((e.result as any).truncated).toBe(true);
+    expect(Buffer.byteLength((e.result as any).narration)).toBeLessThanOrEqual(8 * 1024);
+  });
+
+  it("agy: narration keyed by result step reaches the running entry and the step", async () => {
+    const n = new SessionStore({ hostName: "h" });
+    const ev = { harness: "antigravity" as const, session_id: "g1", cwd: root };
+    n.ingest({ ...ev, kind: "user_prompt", ts: 1, prompt: "go" });
+    n.observeAgyPending("g1", [{ result_step: 7, tool: "run_command", input: { CommandLine: "ls" }, since: 2 }]);
+    n.setNarration("g1", agyStepKey(7), "Check 1 done.");
+    const live = await handleRpc(n, "g1", "get_run_tui_view", {}, ctx);
+    if (!live.ok) throw new Error("view failed");
+    expect((live.result as any).in_flight[0].narration).toBe('says: "Check 1 done."');
+    n.ingest({ ...ev, kind: "tool_result", ts: 3, tool: { name: "run_command", use_id: "x", input: { CommandLine: "ls" }, output: "a", is_error: false, step_index: 7 } });
+    const done = await handleRpc(n, "g1", "get_run_tui_view", {}, ctx);
+    if (!done.ok) throw new Error("view failed");
+    expect((done.result as any).timeline[0]).toBe('   says: "Check 1 done."');
+  });
+
+  it("shows narration with a running call, and keeps it per call when parallel calls finish out of order", async () => {
+    const n = new SessionStore({ hostName: "h" });
+    const ev = { harness: "claude-code" as const, session_id: "n3", cwd: root };
+    n.ingest({ ...ev, kind: "user_prompt", ts: 1, prompt: "go" });
+    n.ingest({ ...ev, kind: "tool_start", ts: 2, tool: { name: "Bash", use_id: "a", input: { command: "npm test" }, is_error: false } });
+    n.ingest({ ...ev, kind: "tool_start", ts: 3, tool: { name: "Bash", use_id: "b", input: { command: "npm run typecheck" }, is_error: false } });
+    n.setNarration("n3", "b", "Typecheck in parallel.");
+    n.setNarration("n3", "a", "Running the tests.");
+    const live = await handleRpc(n, "n3", "get_run_tui_view", {}, ctx);
+    if (!live.ok) throw new Error("view failed");
+    expect((live.result as any).in_flight.map((x: any) => x.narration)).toEqual(['says: "Running the tests."', 'says: "Typecheck in parallel."']);
+    // b finishes first
+    n.ingest({ ...ev, kind: "tool_result", ts: 4, tool: { name: "Bash", use_id: "b", input: { command: "npm run typecheck" }, output: "", is_error: false } });
+    n.ingest({ ...ev, kind: "tool_result", ts: 5, tool: { name: "Bash", use_id: "a", input: { command: "npm test" }, output: "", is_error: false } });
+    const done = await handleRpc(n, "n3", "get_run_tui_view", {}, ctx);
+    if (!done.ok) throw new Error("view failed");
+    expect((done.result as any).timeline).toEqual([
+      '   says: "Typecheck in parallel."',
+      expect.stringMatching(/^#1 Bash  "npm run typecheck"/),
+      '   says: "Running the tests."',
+      expect.stringMatching(/^#2 Bash  "npm test"/),
+    ]);
   });
 
   it("unknown sessions fail cleanly", async () => {

@@ -185,7 +185,7 @@ export function createMcpServer(registry: Registry, opts: McpServerOptions = {})
     {
       title: "Run timeline",
       description:
-        "The user prompt, folded one-line-per-step timeline, full final response, and the last 5 run ids. Defaults to the latest run. The latest run also shows live state: `in_flight` calls (state running/unknown, `since` epoch ms; a pending question (Claude Code AskUserQuestion, Codex request_user_input_async with `awaiting_reply`) includes every question and option), `compacting`, `subagents`, and `last_event_at`. Nothing is guessed finished: long-running entries may simply still be running. `origin` marks runs started by a harness-injected subagent report or by the human's answer to a question.",
+        "The user prompt, folded one-line-per-step timeline, full final response, and the last 5 run ids. Timeline lines starting with `says:` are the agent's own text written before the next step (recovered from the harness transcript; a running call shows it as `narration`): claims, not verified facts. Defaults to the latest run. The latest run also shows live state: `in_flight` calls (state running/unknown, `since` epoch ms; a pending question (Claude Code AskUserQuestion, Codex request_user_input_async with `awaiting_reply`) includes every question and option), `compacting`, `subagents`, and `last_event_at`. Nothing is guessed finished: long-running entries may simply still be running. `origin` marks runs started by a harness-injected subagent report or by the human's answer to a question.",
       inputSchema: { run_id: z.string().max(32).optional(), session_key: sessionKeyArg },
       annotations: RO,
     },

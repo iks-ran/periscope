@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agyCallState, agyPendingCalls, agyToolOutput, allowedTranscript, codexExecResult, lastAssistantText, retry, transcriptRoots } from "../src/transcripts.ts";
+import { agyCallState, agyPendingCalls, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "../src/transcripts.ts";
 
 let home: string;
 const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
@@ -30,6 +30,130 @@ describe("allowedTranscript", () => {
     expect(allowedTranscript(path.join(home, ".claude/projects/x/link.jsonl"), roots)).toBeUndefined();
     expect(allowedTranscript(path.join(home, ".claude/projects/x/../../.ssh/id_rsa"), roots)).toBeUndefined();
     expect(allowedTranscript("relative.jsonl", roots)).toBeUndefined();
+  });
+});
+
+describe("claudeTextBeforeTool", () => {
+  const as = (...content: unknown[]) => ({ type: "assistant", message: { content } });
+  const res = (id: string) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+  const p = () =>
+    write(".claude/projects/x/n.jsonl", [
+      as({ type: "text", text: "old turn answer" }),
+      { type: "user", message: { content: "do it" } },
+      as({ type: "thinking", thinking: "hmm" }),
+      as({ type: "tool_use", id: "t1", name: "Bash" }),
+      res("t1"),
+      as({ type: "text", text: "Tool 1 shows X." }),
+      as({ type: "thinking", thinking: "so" }),
+      as({ type: "text", text: "Next, Y." }),
+      as({ type: "tool_use", id: "t2", name: "Edit" }),
+      as({ type: "tool_use", id: "t3", name: "Bash" }),
+      res("t2"),
+      res("t3"),
+      as({ type: "text", text: "In one message" }, { type: "tool_use", id: "t4", name: "Read" }),
+    ]);
+
+  it("returns the text between the previous call (or prompt) and this call", () => {
+    const f = p();
+    expect(claudeTextBeforeTool(f, "t2")).toBe("Tool 1 shows X.\n\nNext, Y.");
+    expect(claudeTextBeforeTool(f, "t4")).toBe("In one message");
+  });
+
+  it("returns \"\" when the call has no narration and never crosses the prompt", () => {
+    const f = p();
+    expect(claudeTextBeforeTool(f, "t1")).toBe(""); // "old turn answer" is before the prompt
+    expect(claudeTextBeforeTool(f, "t3")).toBe(""); // parallel call right after t2
+  });
+
+  it("returns undefined while the call is not in the transcript", () => {
+    expect(claudeTextBeforeTool(p(), "nope")).toBeUndefined();
+  });
+
+  it("falls back to the larger window when the narration starts before the small tail", () => {
+    const f = write(".claude/projects/x/big.jsonl", [
+      { type: "user", message: { content: "do it" } },
+      as({ type: "text", text: "Long preamble." }),
+      ...Array.from({ length: 400 }, () => as({ type: "thinking", thinking: "z".repeat(1000) })),
+      as({ type: "tool_use", id: "far", name: "Bash" }),
+    ]);
+    expect(claudeTextBeforeTool(f, "far")).toBe("Long preamble.");
+  });
+});
+
+describe("codexTextBeforeTool", () => {
+  const ri = (payload: unknown) => ({ type: "response_item", payload });
+  const item = (type: string, id: string) => ({ type: "event_msg", payload: { type: "item_completed", item: { type, id } } });
+  const say = (text: string, phase = "commentary") => ri({ type: "message", role: "assistant", phase, content: [{ type: "output_text", text }] });
+  const p = () =>
+    write(".codex/sessions/2026/12/05/rollout-n.jsonl", [
+      say("old answer", "final_answer"),
+      { type: "event_msg", payload: { type: "user_message", message: "go" } },
+      ri({ type: "custom_tool_call", name: "exec", call_id: "call_1" }),
+      item("CommandExecution", "exec-1"),
+      ri({ type: "custom_tool_call_output", call_id: "call_1" }),
+      ri({ type: "reasoning" }),
+      item("Reasoning", "rs_1"),
+      item("AgentMessage", "msg_1"),
+      say("Scanning both files."),
+      ri({ type: "custom_tool_call", name: "exec", call_id: "call_2" }),
+      { type: "token_usage_record" },
+      item("CommandExecution", "exec-2a"),
+      item("CommandExecution", "exec-2b"),
+      ri({ type: "custom_tool_call_output", call_id: "call_2" }),
+      say("Telling the subagent."),
+      ri({ type: "function_call", name: "send_message", call_id: "call_3" }),
+    ]);
+
+  it("attributes commentary to the first command of the exec call that followed it", () => {
+    const f = p();
+    expect(codexTextBeforeTool(f, "exec-2a")).toBe("Scanning both files.");
+    expect(codexTextBeforeTool(f, "exec-2b")).toBe("");
+  });
+
+  it("matches non-shell calls by call_id", () => {
+    expect(codexTextBeforeTool(p(), "call_3")).toBe("Telling the subagent.");
+  });
+
+  it("returns \"\" without commentary and never crosses the prompt or a final answer's turn", () => {
+    expect(codexTextBeforeTool(p(), "exec-1")).toBe("");
+  });
+
+  it("returns undefined until the call is in the rollout", () => {
+    expect(codexTextBeforeTool(p(), "exec-9")).toBeUndefined();
+  });
+});
+
+describe("agyTextBeforeStep", () => {
+  const dir = ".gemini/antigravity-cli/brain/n1/.system_generated/logs";
+  const p = () => {
+    write(`${dir}/transcript.jsonl`, [{ step_index: 0, type: "USER_INPUT", content: "light copy is ignored" }]);
+    return write(`${dir}/transcript_full.jsonl`, [
+      { step_index: 0, type: "PLANNER_RESPONSE", content: "old answer" },
+      { step_index: 1, type: "USER_INPUT", content: "check every 30 min" },
+      { step_index: 2, type: "PLANNER_RESPONSE", content: "", thinking: "private", tool_calls: [{ name: "run_command", args: {} }] },
+      { step_index: 3, type: "GENERIC", content: "out" },
+      { step_index: 4, type: "PLANNER_RESPONSE", content: "Check 1 done: all fine." },
+      { step_index: 5, type: "SYSTEM_MESSAGE", content: "timer fired" },
+      { step_index: 6, type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: {} }, { name: "read_file", args: {} }] },
+      { step_index: 7, type: "GENERIC", content: "a" },
+      { step_index: 8, type: "GENERIC", content: "b" },
+    ]);
+  };
+
+  it("gives mid-turn text to the first call of the next planner step, never thinking or the old turn", () => {
+    const f = path.join(home, dir, "transcript.jsonl");
+    p();
+    expect(agyTextBeforeStep(f, 7)).toBe("Check 1 done: all fine.");
+    expect(agyTextBeforeStep(f, 8)).toBe("");
+    expect(agyTextBeforeStep(f, 3)).toBe("");
+  });
+
+  it("finds a running call's planner before its result is written, and is undefined for unknown steps", () => {
+    p();
+    const f = path.join(home, dir, "transcript_full.jsonl");
+    fs.writeFileSync(f, fs.readFileSync(f, "utf8").split("\n").slice(0, 7).join("\n") + "\n"); // up to step 6
+    expect(agyTextBeforeStep(f, 7)).toBe("Check 1 done: all fine.");
+    expect(agyTextBeforeStep(f, 42)).toBeUndefined();
   });
 });
 

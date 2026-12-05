@@ -156,8 +156,8 @@ Verification Criteria before reporting completion.
 | :--- | :--- |
 | `list_sessions` | Active sessions across connected hosts with `pairing_token`, `session_key`, and live `activity` |
 | `connect_session` | Bind chat to a session by pairing token or `host:session_id`; returns metadata and latest run |
-| `get_run_tui_view` | Prompt, folded timeline, final response, recent run IDs, plus `in_flight`, `compacting`, `subagents` |
-| `expand_run_step` | Full redacted arguments and output of one step |
+| `get_run_tui_view` | Prompt, folded timeline (with the agent's text between tool calls as `says:` lines), final response, recent run IDs, plus `in_flight`, `compacting`, `subagents` |
+| `expand_run_step` | Full redacted arguments, output and preceding narration of one step |
 | `list_files` | Project directory tree (excludes `.git`, `node_modules`, and blocked files) |
 | `search_code` | Read-only code search via `rg` (Node fallback if absent) |
 | `read_file` | Read up to 400 lines per call; optional image support when `PERISCOPE_ALLOW_IMAGES=1` |

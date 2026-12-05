@@ -156,8 +156,8 @@ Verification Criteria before reporting completion.
 | :--- | :--- |
 | `list_sessions` | 列出所有在线主机上的会话、`pairing_token`、`session_key` 和实时 `activity` |
 | `connect_session` | 按 pairing token 或 `host:session_id` 绑定会话，返回元数据和最新一轮 run |
-| `get_run_tui_view` | 返回 prompt、单行折叠时间线、最终回复、最近 run ID，以及 `in_flight`、`compacting`、`subagents` |
-| `expand_run_step` | 展开单个步骤完整的脱敏参数与输出 |
+| `get_run_tui_view` | 返回 prompt、单行折叠时间线（含 agent 在工具调用之间说的话，显示为 `says:` 行）、最终回复、最近 run ID，以及 `in_flight`、`compacting`、`subagents` |
+| `expand_run_step` | 展开单个步骤完整的脱敏参数、输出及其前面的叙述 |
 | `list_files` | 查看目录树（自动跳过 `.git`、`node_modules` 和敏感文件） |
 | `search_code` | 只读代码搜索（优先 `rg`，无则回退 Node） |
 | `read_file` | 按行读取（单次最多 400 行）；`PERISCOPE_ALLOW_IMAGES=1` 时支持图片 |

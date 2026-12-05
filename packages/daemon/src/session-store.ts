@@ -23,6 +23,7 @@ export const LIMITS = {
   fieldBytes: 64 * 1024,
   promptBytes: 64 * 1024,
   finalResponseBytes: 64 * 1024,
+  narrationBytes: 8 * 1024,
   endedEvictMs: 24 * 3600_000,
   /** Sessions with no activity this long are marked ended (agy has no end event). */
   staleAfterMs: 12 * 3600_000,
@@ -45,6 +46,16 @@ export interface Step {
   /** Antigravity transcript index, for late output recovery. */
   step_index?: number;
   /** Folded TUI line (redacted). */
+  line: string;
+  /** Assistant text written just before this call (Claude Code transcript; redacted, capped). */
+  narration?: Narration;
+}
+
+export interface Narration {
+  /** Redacted text, capped at LIMITS.narrationBytes. */
+  text: string;
+  truncated: boolean;
+  /** One-line form, shown in the timeline before the step / with the running call. */
   line: string;
 }
 
@@ -76,6 +87,8 @@ export interface InFlight {
   question?: unknown;
   /** Async question accepted by the harness, waiting for the human's reply prompt. */
   awaiting_reply?: boolean;
+  /** One-line narration that introduced this call (Claude Code). */
+  narration?: string;
 }
 
 export interface SubagentInfo {
@@ -135,6 +148,8 @@ export interface SessionRecord {
   compacting?: { trigger?: string; instructions?: string; since: number };
   /** Subagents seen via SubagentStart (or their tool calls), keyed by agent id. */
   subagents: Map<string, SubagentInfo>;
+  /** Narration recovered per use_id (bounded), kept until the call's step exists. */
+  narrations: Map<string, Narration>;
 }
 
 export type StoreChange = { type: "upsert"; session: SessionSummary } | { type: "remove"; session_id: string };
@@ -261,6 +276,7 @@ export class SessionStore {
       last_activity_at: ev.ts,
       in_flight: new Map(),
       done_ids: [],
+      narrations: new Map(),
       subagents: new Map(),
     };
     this.sessions.set(ev.session_id, rec);
@@ -384,6 +400,8 @@ export class SessionStore {
           line: "",
         };
         step.line = redactSecrets(foldStep(step, rec.cwd));
+        const nk = narrationKey(step);
+        if (nk) step.narration = rec.narrations.get(nk);
         pushStep(run, step);
         rec.status = "working";
         out = { session: rec, run, step };
@@ -402,6 +420,7 @@ export class SessionStore {
         const prev = rec.in_flight.get(key); // duplicate start: keep the first timestamp
         const entry = this.inFlightEntry(rec, key, ev.tool.name, id, ev.tool.input, prev?.since ?? ev.ts);
         if (prev?.awaiting_reply) entry.awaiting_reply = true;
+        if (id) entry.narration = rec.narrations.get(id)?.line;
         rec.in_flight.set(key, entry);
         while (rec.in_flight.size > LIMITS.inFlightPerSession) rec.in_flight.delete(rec.in_flight.keys().next().value!);
         break;
@@ -595,6 +614,32 @@ export class SessionStore {
     step.line = redactSecrets(foldStep(step, rec.cwd));
   }
 
+  /**
+   * Late narration from transcript enrichment: the text the agent wrote before a call, keyed by
+   * use_id (agy: agyStepKey(result step)). Attributed by key only, so parallel calls finishing
+   * out of order keep their own text.
+   * Applies to the running entry and/or the finished step, whichever exists (first write wins).
+   */
+  setNarration(session_id: string, use_id: string, text: string): void {
+    const rec = this.sessions.get(session_id);
+    if (!rec || !text.trim() || rec.narrations.has(use_id)) return;
+    const r = redactAndTruncate(text, LIMITS.narrationBytes);
+    const n: Narration = { text: r.text, truncated: r.truncated, line: `   says: "${clip(r.text, 200)}"` };
+    rec.narrations.set(use_id, n);
+    while (rec.narrations.size > LIMITS.doneIdsPerSession) rec.narrations.delete(rec.narrations.keys().next().value!);
+    const entry = rec.in_flight.get(use_id);
+    if (entry) entry.narration = n.line;
+    for (let i = rec.runs.length - 1; i >= Math.max(0, rec.runs.length - 2); i--) {
+      const step = rec.runs[i]!.steps.find((s) => narrationKey(s) === use_id);
+      if (step && !step.narration) step.narration = n;
+    }
+  }
+
+  /** True once narration for this call was recovered (skip a second transcript read). */
+  hasNarration(session_id: string, use_id: string): boolean {
+    return !!this.sessions.get(session_id)?.narrations.has(use_id);
+  }
+
   setFinalResponse(session_id: string, run_id: string, text: string): void {
     const run = this.sessions.get(session_id)?.runs.find((r) => r.run_id === run_id);
     if (run && !run.final_response) run.final_response = redactAndTruncate(text, LIMITS.finalResponseBytes).text;
@@ -662,7 +707,10 @@ function questionLabel(q: unknown): string {
   return typeof q === "string" ? q : "question pending";
 }
 
-const agyStepKey = (n: number) => `agy-step:${n}`;
+export const agyStepKey = (n: number) => `agy-step:${n}`;
+
+/** Key narration is stored under: agy steps by result step (hook ids are unreliable there), else use_id. */
+const narrationKey = (s: { use_id?: string; step_index?: number }) => (s.step_index !== undefined ? agyStepKey(s.step_index) : s.use_id);
 
 /**
  * Untrusted display metadata (subagent name/type/model, tool names, triggers): redact THEN

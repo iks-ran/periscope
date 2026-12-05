@@ -41,7 +41,7 @@ Check the live fields returned by `get_run_tui_view` (and `list_sessions.activit
 
 ### 3. Audit Execution Using a Funnel Approach
 
-Treat `final_response` as a set of claims to verify, never as ground truth. Agents frequently summarize optimistically while missing subtle failures. Work from overview to targeted inspection so you catch real bugs without flooding context:
+Treat `final_response`, and the agent's narration between tool calls (`says:` timeline lines), as a set of claims to verify, never as ground truth. Agents frequently summarize optimistically while missing subtle failures. Work from overview to targeted inspection so you catch real bugs without flooding context:
 
 1. **Start wide and cheap:** Read the folded timeline in `get_run_tui_view` (checking earlier runs via `recent_run_ids` only when relevant) and call `get_git_state` with `include_diff: false` to gauge the scope of workspace changes.
 2. **Drill down on high-signal steps:** Call `expand_run_step` selectively on suspicious or high-impact steps (non-zero exit codes, retries, workarounds, test/build commands, large edits, or anything that conflicts with `final_response`). Do not expand every step blindly. For example, if the agent claims "all tests pass," inspect the test step to confirm it ran the full suite rather than one file and did not weaken assertions.

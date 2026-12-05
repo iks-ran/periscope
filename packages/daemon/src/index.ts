@@ -8,9 +8,9 @@ import path from "node:path";
 import { DEFAULT_DAEMON_PORT, HookEvent, INGEST_TOKEN_HEADER } from "@periscope/shared/protocol";
 import { loadOrCreateIngestToken, tokensEqual } from "./ingest-token.ts";
 import { HostInfo } from "./host-info.ts";
-import { SessionStore } from "./session-store.ts";
+import { agyStepKey, SessionStore } from "./session-store.ts";
 import { gitBranch, handleRpc, type ToolContext } from "./tools.ts";
-import { agyCallState, agyToolOutput, allowedTranscript, codexExecResult, lastAssistantText, retry, transcriptRoots } from "./transcripts.ts";
+import { agyCallState, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "./transcripts.ts";
 import { HubClient } from "./ws-client.ts";
 
 const MAX_INGEST_BYTES = 8 * 1024 * 1024;
@@ -98,6 +98,14 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
           try {
             const { pending, written } = agyCallState(file);
             changed = store.observeAgyPending(session_id, pending, written);
+            // A new running call: show the text written before it (first call of a planner only).
+            if (changed)
+              for (const c of pending) {
+                const key = agyStepKey(c.result_step);
+                if (store.hasNarration(session_id, key)) continue;
+                const t = agyTextBeforeStep(file, c.result_step);
+                if (t) store.setNarration(session_id, key, t);
+              }
           } catch {
             /* unreadable transcript: try again later */
           }
@@ -112,7 +120,23 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
     const { session, run, step } = store.ingest(ev);
     if (session.harness === "antigravity" && session.status === "working") pollAgy(session.session_id);
     const transcript = allowedTranscript(session.transcript_path, roots);
-    if (!transcript || !run) return;
+    if (!transcript) return;
+    // Narration (text written before a call): fetched at PreToolUse so a running call shows it;
+    // again at PostToolUse only if not recovered yet. Codex shell ids (`exec-…`) only reach the
+    // rollout when the command ends, so those are fetched at PostToolUse only. agy (no
+    // PreToolUse) is handled by its poller and, as a fallback, below by result step.
+    const narrate = session.harness === "claude-code" ? claudeTextBeforeTool : session.harness === "codex" ? codexTextBeforeTool : undefined;
+    const startId = ev.kind === "tool_start" && !(session.harness === "codex" && ev.tool?.use_id?.startsWith("exec-")) ? ev.tool?.use_id : undefined;
+    const narrateId = narrate && !ev.agent ? (startId ?? step?.use_id) : undefined;
+    if (narrate && narrateId && !store.hasNarration(session.session_id, narrateId)) {
+      void retry(() => narrate(transcript, narrateId)).then((t) => t && store.setNarration(session.session_id, narrateId, t));
+    }
+    if (step && session.harness === "antigravity" && step.step_index !== undefined && !ev.agent) {
+      const key = agyStepKey(step.step_index);
+      const idx = step.step_index;
+      if (!store.hasNarration(session.session_id, key)) void retry(() => agyTextBeforeStep(transcript, idx)).then((t) => t && store.setNarration(session.session_id, key, t));
+    }
+    if (!run) return;
     if (step && session.harness === "antigravity" && step.step_index !== undefined && !step.output) {
       const { run_id } = run;
       const { step_id, tool, step_index } = step;

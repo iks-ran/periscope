@@ -82,7 +82,7 @@ function getRunTuiView(rec: SessionRecord, raw: unknown) {
     ended_at: run.ended_at ?? null,
     ...(run.origin ? { origin: ORIGIN_TEXT[run.origin] } : {}),
     prompt: run.prompt,
-    timeline: [...(run.dropped_steps ? [`(${run.dropped_steps} earlier steps dropped)`] : []), ...run.steps.map((s) => s.line)],
+    timeline: [...(run.dropped_steps ? [`(${run.dropped_steps} earlier steps dropped)`] : []), ...run.steps.flatMap((s) => (s.narration ? [s.narration.line, s.line] : [s.line]))],
     ...liveView(rec, run),
     final_response: run.final_response ?? null,
     recent_run_ids: rec.runs.slice(-5).map((r) => r.run_id).reverse(),
@@ -109,6 +109,7 @@ function liveView(rec: SessionRecord, run: SessionRecord["runs"][number]): Recor
         call: e.line,
         since: e.since,
         state: e.state,
+        ...(e.narration ? { narration: e.narration.trim() } : {}),
         ...(e.question !== undefined ? { question: e.question } : {}),
         ...(e.awaiting_reply ? { awaiting_reply: true } : {}),
       }));
@@ -142,6 +143,7 @@ function expandRunStep(rec: SessionRecord, raw: unknown) {
   const cut = (t: string) => (t.length > a.max_chars ? { text: t.slice(0, a.max_chars), truncated: true } : { text: t, truncated: false });
   const input = cut(typeof step.input === "string" ? step.input : JSON.stringify(step.input, null, 2) ?? "");
   const output = cut(step.output);
+  const narration = step.narration ? cut(step.narration.text) : undefined;
   return {
     run_id: run.run_id,
     step_id: step.step_id,
@@ -149,9 +151,10 @@ function expandRunStep(rec: SessionRecord, raw: unknown) {
     line: step.line,
     is_error: step.is_error,
     ...(step.exit_code !== undefined ? { exit_code: step.exit_code } : {}),
+    ...(narration ? { narration: narration.text } : {}),
     input: input.text,
     output: output.text,
-    truncated: input.truncated || output.truncated || step.output_truncated,
+    truncated: input.truncated || output.truncated || step.output_truncated || !!narration?.truncated || !!step.narration?.truncated,
   };
 }
 

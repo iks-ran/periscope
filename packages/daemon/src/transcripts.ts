@@ -1,6 +1,8 @@
 /**
  * Recover data that hooks don't carry, from harness transcripts (JSONL):
  *  - final assistant response (Claude Code / Codex when last_assistant_message is absent; always for agy),
+ *  - narration: assistant text written before each tool call (Claude Code, Codex commentary,
+ *    agy mid-turn text steps),
  *  - Antigravity tool output (its PostToolUse hook has no result field).
  *
  * transcript_path arrives over the loopback ingest, so it is only honoured when it
@@ -107,6 +109,148 @@ export function lastAssistantText(harness: Harness, file: string): string | unde
       text = textOfContent(r.message.content);
     }
     if (text.trim()) return text;
+  }
+  return undefined;
+}
+
+/**
+ * Claude Code: the assistant's text written between the previous tool call (or the prompt)
+ * and the tool_use `useId`, i.e. the narration that introduced this call. Hooks don't carry
+ * it. Returns "" when the call is found with no text before it, and undefined when the
+ * call is not (yet) in the transcript, so `retry` keeps looking.
+ */
+export function claudeTextBeforeTool(file: string, useId: string): string | undefined {
+  // The call is almost always near the end: parse a small tail first (~1 ms vs ~8 ms for 4 MB).
+  const small = textBeforeTool(readJsonlTail(file, 256 * 1024), useId);
+  return small?.complete ? small.text : textBeforeTool(readJsonlTail(file), useId)?.text;
+}
+
+/** complete=false: the walk ran off the start of the window without reaching a boundary. */
+function textBeforeTool(rows: unknown[], useId: string): { text: string; complete: boolean } | undefined {
+  const blocks = (r: unknown): O[] => (isO(r) && isO(r.message) && Array.isArray(r.message.content) ? r.message.content.filter(isO) : []);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    if (!isO(r) || r.type !== "assistant") continue;
+    const bs = blocks(r);
+    const k = bs.findIndex((b) => b.type === "tool_use" && b.id === useId);
+    if (k < 0) continue;
+    const texts: string[] = [];
+    const take = (b: O[]): boolean => {
+      // Walk a message's blocks backwards; true = hit a boundary (earlier tool call).
+      for (let j = b.length - 1; j >= 0; j--) {
+        const x = b[j]!;
+        if (x.type === "tool_use") return true;
+        if (x.type === "text" && typeof x.text === "string" && x.text.trim()) texts.unshift(x.text);
+      }
+      return false;
+    };
+    const done = (complete: boolean) => ({ text: texts.join("\n\n"), complete });
+    if (take(bs.slice(0, k))) return done(true);
+    for (let j = i - 1; j >= 0; j--) {
+      const q = rows[j];
+      if (!isO(q)) continue;
+      if (q.type === "user") {
+        const c = isO(q.message) ? q.message.content : undefined;
+        if (typeof c === "string" || (Array.isArray(c) && !c.some((x) => isO(x) && x.type === "tool_result"))) return done(true); // the prompt
+        continue;
+      }
+      if (q.type === "assistant" && take(blocks(q))) return done(true);
+    }
+    return done(false);
+  }
+  return undefined;
+}
+
+/**
+ * Codex: the assistant's commentary written before call `useId`. Codex has no id link
+ * between a hook's `exec-…` id (an item_completed row, written when the command ends) and
+ * the model's `call_…` row that ran it, but rows are in order: [commentary] -> call row ->
+ * its item(s). The commentary belongs to the first item of a call; later items of the same
+ * call get "". `call_…` ids (non-shell tools) match the call row directly. Same return
+ * contract as claudeTextBeforeTool.
+ */
+export function codexTextBeforeTool(file: string, useId: string): string | undefined {
+  const small = codexWalk(readJsonlTail(file, 256 * 1024), useId);
+  return small?.complete ? small.text : codexWalk(readJsonlTail(file), useId)?.text;
+}
+
+const CODEX_CALLS = new Set(["function_call", "custom_tool_call", "local_shell_call"]);
+/** item_completed types that are not a tool's own result. */
+const CODEX_NON_TOOL_ITEMS = new Set(["AgentMessage", "Reasoning", "UserMessage", "ContextCompaction"]);
+
+function codexWalk(rows: unknown[], useId: string): { text: string; complete: boolean } | undefined {
+  type Kind = "call" | "item" | "text" | "prompt" | "other";
+  const kind = (r: unknown): { k: Kind; id?: string; text?: string } => {
+    if (!isO(r) || !isO(r.payload)) return { k: "other" };
+    const p = r.payload;
+    if (r.type === "response_item") {
+      if (typeof p.type === "string" && CODEX_CALLS.has(p.type)) return { k: "call", id: typeof p.call_id === "string" ? p.call_id : undefined };
+      if (p.type === "message" && p.role === "assistant" && p.phase !== "final_answer") return { k: "text", text: textOfContent(p.content) };
+      if (p.type === "message" && p.role === "user") return { k: "prompt" };
+    } else if (r.type === "event_msg") {
+      if (p.type === "user_message") return { k: "prompt" };
+      if (p.type === "item_completed" && isO(p.item) && typeof p.item.type === "string" && !CODEX_NON_TOOL_ITEMS.has(p.item.type))
+        return { k: "item", id: typeof p.item.id === "string" ? p.item.id : undefined };
+    }
+    return { k: "other" };
+  };
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const t = kind(rows[i]);
+    if (!((t.k === "call" || t.k === "item") && t.id === useId)) continue;
+    let j = i - 1;
+    if (t.k === "item") {
+      // Find the parent call; another tool item first means this isn't the call's first item.
+      for (; j >= 0; j--) {
+        const q = kind(rows[j]).k;
+        if (q === "item") return { text: "", complete: true };
+        if (q === "call" || q === "prompt") break;
+      }
+      if (j < 0) return { text: "", complete: false };
+      if (kind(rows[j]).k === "prompt") return { text: "", complete: true };
+      j--;
+    }
+    const texts: string[] = [];
+    for (; j >= 0; j--) {
+      const q = kind(rows[j]);
+      if (q.k === "call" || q.k === "item" || q.k === "prompt") return { text: texts.join("\n\n"), complete: true };
+      if (q.k === "text" && q.text?.trim()) texts.unshift(q.text);
+    }
+    return { text: texts.join("\n\n"), complete: false };
+  }
+  return undefined;
+}
+
+/**
+ * Antigravity: visible text written before the call whose result is `resultStep`. agy never
+ * puts text beside tool calls (only private `thinking`); it writes separate text-only
+ * PLANNER_RESPONSE steps mid-turn. A planner at k with N calls has results k+1..k+N, so the
+ * text belongs to the planner's first call (result k+1); its other calls get "". Same
+ * return contract as claudeTextBeforeTool.
+ */
+export function agyTextBeforeStep(file: string, resultStep: number): string | undefined {
+  const full = agyFull(file);
+  const small = agyWalk(readJsonlTail(full, 256 * 1024), resultStep);
+  return small?.complete ? small.text : agyWalk(readJsonlTail(full), resultStep)?.text;
+}
+
+function agyWalk(all: unknown[], resultStep: number): { text: string; complete: boolean } | undefined {
+  const rows = all.filter(isO);
+  const calls = (r: O) => (r.type === "PLANNER_RESPONSE" && Array.isArray(r.tool_calls) ? r.tool_calls.length : 0);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]!;
+    const n = calls(r);
+    if (!n || typeof r.step_index !== "number" || r.step_index >= resultStep || r.step_index + n < resultStep) continue;
+    if (resultStep !== r.step_index + 1) return { text: "", complete: true };
+    const texts: string[] = [];
+    for (let j = i - 1; j >= 0; j--) {
+      const q = rows[j]!;
+      if (q.type === "USER_INPUT" || calls(q)) return { text: texts.join("\n\n"), complete: true };
+      if (q.type === "PLANNER_RESPONSE") {
+        const t = textOfContent(q.content);
+        if (t.trim()) texts.unshift(t);
+      }
+    }
+    return { text: texts.join("\n\n"), complete: false };
   }
   return undefined;
 }
