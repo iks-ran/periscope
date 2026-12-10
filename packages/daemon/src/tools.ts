@@ -15,7 +15,7 @@ import { ErrorCode } from "@periscope/shared/protocol";
 import { redactAndTruncate, redactSecrets } from "@periscope/shared/redact";
 import { isSensitivePath, SandboxError, SENSITIVE_SEARCH_GLOBS } from "./sandbox.ts";
 import type { HostInfo } from "./host-info.ts";
-import type { SessionRecord, SessionStore } from "./session-store.ts";
+import { LIMITS, type Narration, type SessionRecord, type SessionStore, type Step } from "./session-store.ts";
 
 export class ToolError extends Error {
   readonly code: string;
@@ -72,6 +72,40 @@ function findRun(rec: SessionRecord, run_id?: string) {
   return run;
 }
 
+/**
+ * Narration bytes one get_run_tui_view response shows in full. Steps keep up to
+ * LIMITS.narrationBytes each, so 200 steps could reach ~1.6 MB: past this budget, older
+ * narration is clipped with a pointer to expand_run_step. Newest steps are filled first.
+ */
+export const NARRATION_VIEW_BUDGET = 32 * 1024;
+const NARRATION_CLIP_CHARS = 200;
+
+const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
+const capNote = (n: Narration) => (n.truncated ? ` (cut at the ${kb(LIMITS.narrationBytes)} storage limit)` : "");
+
+/** Timeline lines: each step, preceded by its narration in full (line breaks kept) within the budget. */
+function timelineLines(steps: Step[]): string[] {
+  const full = new Set<Step>();
+  let spent = 0;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const n = steps[i]!.narration;
+    if (!n) continue;
+    spent += Buffer.byteLength(n.text);
+    if (spent > NARRATION_VIEW_BUDGET) break;
+    full.add(steps[i]!);
+  }
+  return steps.flatMap((s) => {
+    const n = s.narration;
+    if (!n) return [s.line];
+    const text = n.text.trim();
+    const flat = text.replace(/\s+/g, " ");
+    if (full.has(s) || flat.length <= NARRATION_CLIP_CHARS) return [`   says: "${text}"${capNote(n)}`, s.line];
+    const shown = flat.slice(0, NARRATION_CLIP_CHARS).replace(/[\uD800-\uDBFF]$/, ""); // don't split a surrogate pair
+    const hidden = Buffer.byteLength(flat) - Buffer.byteLength(shown);
+    return [`   says: "${shown}..." (+${kb(hidden)}, expand #${s.step_id})`, s.line];
+  });
+}
+
 function getRunTuiView(rec: SessionRecord, raw: unknown) {
   const { run_id } = RunViewArgs.parse(raw);
   const run = findRun(rec, run_id);
@@ -82,7 +116,7 @@ function getRunTuiView(rec: SessionRecord, raw: unknown) {
     ended_at: run.ended_at ?? null,
     ...(run.origin ? { origin: ORIGIN_TEXT[run.origin] } : {}),
     prompt: run.prompt,
-    timeline: [...(run.dropped_steps ? [`(${run.dropped_steps} earlier steps dropped)`] : []), ...run.steps.flatMap((s) => (s.narration ? [s.narration.line, s.line] : [s.line]))],
+    timeline: [...(run.dropped_steps ? [`(${run.dropped_steps} earlier steps dropped)`] : []), ...timelineLines(run.steps)],
     ...liveView(rec, run),
     final_response: run.final_response ?? null,
     recent_run_ids: rec.runs.slice(-5).map((r) => r.run_id).reverse(),
@@ -109,7 +143,7 @@ function liveView(rec: SessionRecord, run: SessionRecord["runs"][number]): Recor
         call: e.line,
         since: e.since,
         state: e.state,
-        ...(e.narration ? { narration: e.narration.trim() } : {}),
+        ...(e.narration ? { narration: e.narration.text.trim(), ...(e.narration.truncated ? { narration_truncated: true } : {}) } : {}),
         ...(e.question !== undefined ? { question: e.question } : {}),
         ...(e.awaiting_reply ? { awaiting_reply: true } : {}),
       }));
@@ -143,7 +177,6 @@ function expandRunStep(rec: SessionRecord, raw: unknown) {
   const cut = (t: string) => (t.length > a.max_chars ? { text: t.slice(0, a.max_chars), truncated: true } : { text: t, truncated: false });
   const input = cut(typeof step.input === "string" ? step.input : JSON.stringify(step.input, null, 2) ?? "");
   const output = cut(step.output);
-  const narration = step.narration ? cut(step.narration.text) : undefined;
   return {
     run_id: run.run_id,
     step_id: step.step_id,
@@ -151,10 +184,11 @@ function expandRunStep(rec: SessionRecord, raw: unknown) {
     line: step.line,
     is_error: step.is_error,
     ...(step.exit_code !== undefined ? { exit_code: step.exit_code } : {}),
-    ...(narration ? { narration: narration.text } : {}),
+    // Narration is never cut by max_chars: only the storage cap applies, flagged on its own.
+    ...(step.narration ? { narration: step.narration.text, narration_truncated: step.narration.truncated } : {}),
     input: input.text,
     output: output.text,
-    truncated: input.truncated || output.truncated || step.output_truncated || !!narration?.truncated || !!step.narration?.truncated,
+    truncated: input.truncated || output.truncated || step.output_truncated,
   };
 }
 
@@ -358,7 +392,9 @@ function readFile(rec: SessionRecord, raw: unknown, ctx: ToolContext) {
     start_line: start,
     end_line: start - 1 + slice.length,
     total_lines: lines.length,
-    content: content.text,
+    // Not "content": ChatGPT shows {} for a JSON text block that has a "content" field
+    // (OpenAI community thread 1406893); Claude, Gemini and Codex just read the text.
+    file_content: content.text,
     truncated: content.truncated || start - 1 + slice.length < lines.length,
   };
 }

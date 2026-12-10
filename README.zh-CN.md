@@ -129,11 +129,11 @@ periscope hook-config claude-code \
 
 ## 配套 Skill
 
-如果不给指引，云端模型经常只看一眼 `final_response` 就直接复述。仓库自带 [`skills/periscope-auditor/SKILL.md`](./skills/periscope-auditor/SKILL.md)，让云端助手按固定节奏核查：
+如果不给指引，云端模型经常只看一眼 `final_response` 就直接复述。仓库自带 [`skills/periscope-auditor/SKILL.md`](./skills/periscope-auditor/SKILL.md)，让云端助手做你的独立审查者：
 
-1. 先看实时状态（`in_flight`、待回答提问、compaction、子 Agent）。
-2. 先读折叠时间线和 `git status`，再针对可疑步骤展开输出和局部 diff。
-3. 和你对齐后再调用 `write_feedback`，并按目标仓库的工作语言写 `feedback.md`。
+1. 有运行历史的会话：把你的要求、Agent 的叙述、diff、测试步骤和 `final_response` 互相对照；新会话：拿项目文档去核对代码。
+2. 先报告实时状态（`in_flight`、待回答提问、compaction、子 Agent），再逐条列出问题和证据，标明已核实还是待验证。
+3. 和你对齐后才写文件：`feedback.md` 只写问题、建议和署名，并按目标仓库的工作语言写。
 
 支持 Skill 的客户端直接导入；其他客户端可直接粘贴到 **Claude Projects**、**ChatGPT Custom GPT** 或 **Gemini Gems** 里。
 
@@ -143,8 +143,8 @@ periscope hook-config claude-code \
 ```markdown
 ## External Review (`feedback.md`)
 When asked to check `feedback.md`, treat it as an independent review from an external auditor.
-Address all Required Changes, ignore or discuss Optional Notes as directed, and run the listed
-Verification Criteria before reporting completion.
+Weigh each issue and suggestion against the code, and raise disagreements with the user
+instead of applying them blindly.
 ```
 
 </details>
@@ -156,7 +156,7 @@ Verification Criteria before reporting completion.
 | :--- | :--- |
 | `list_sessions` | 列出所有在线主机上的会话、`pairing_token`、`session_key` 和实时 `activity` |
 | `connect_session` | 按 pairing token 或 `host:session_id` 绑定会话，返回元数据和最新一轮 run |
-| `get_run_tui_view` | 返回 prompt、单行折叠时间线（含 agent 在工具调用之间说的话，显示为 `says:` 行）、最终回复、最近 run ID，以及 `in_flight`、`compacting`、`subagents` |
+| `get_run_tui_view` | 返回 prompt、折叠时间线（含 agent 在工具调用之间说的完整原话，显示为 `says:` 行；单次返回超过 32 KB 时较早的会截短）、最终回复、最近 run ID，以及 `in_flight`、`compacting`、`subagents` |
 | `expand_run_step` | 展开单个步骤完整的脱敏参数、输出及其前面的叙述 |
 | `list_files` | 查看目录树（自动跳过 `.git`、`node_modules` 和敏感文件） |
 | `search_code` | 只读代码搜索（优先 `rg`，无则回退 Node） |

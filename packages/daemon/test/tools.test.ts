@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agyStepKey, SessionStore } from "../src/session-store.ts";
 import { findOnPath } from "../src/index.ts";
-import { handleRpc, MAX_FEEDBACK_BYTES, MAX_IMAGE_BYTES, sniffImage, type ToolContext } from "../src/tools.ts";
+import { handleRpc, MAX_FEEDBACK_BYTES, MAX_IMAGE_BYTES, NARRATION_VIEW_BUDGET, sniffImage, type ToolContext } from "../src/tools.ts";
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -70,7 +70,7 @@ describe("TUI tools", () => {
     expect(await errCode("expand_run_step", { run_id: "r1", step_id: "1" })).toBe("INVALID_ARGS");
   });
 
-  it("shows the agent's narration before a step, redacted; expand returns it in full", async () => {
+  it("shows the agent's narration before a step in full, redacted, with line breaks; expand returns it in full", async () => {
     const n = new SessionStore({ hostName: "h" });
     const cwd = root;
     n.ingest({ harness: "claude-code", kind: "user_prompt", session_id: "n1", cwd, ts: 1, prompt: "go" });
@@ -83,29 +83,68 @@ describe("TUI tools", () => {
     if (!r.ok) throw new Error("view failed");
     const tl = (r.result as any).timeline as string[];
     expect(tl).toHaveLength(2);
-    expect(tl[0]).toMatch(/^   says: "Checking the tree first\. key \[REDACTED\] x+\.\.\."$/);
-    expect(tl[0]!.length).toBeLessThan(220);
+    expect(tl[0]).toBe(`   says: "Checking the tree first. key [REDACTED]\n\n${"x".repeat(400)}"`);
     expect(tl[1]).toMatch(/^#1 Bash/);
     const e = await handleRpc(n, "n1", "expand_run_step", { run_id: run!.run_id, step_id: 1 }, ctx);
     if (!e.ok) throw new Error("expand failed");
     expect((e.result as any).narration).toContain("x".repeat(400));
     expect((e.result as any).narration).not.toContain(secret);
+    expect((e.result as any).narration_truncated).toBe(false);
     expect((e.result as any).truncated).toBe(false);
-    const cut = await handleRpc(n, "n1", "expand_run_step", { run_id: run!.run_id, step_id: 1, max_chars: 50 }, ctx);
+    // max_chars cuts input/output only; narration stays whole and keeps its own flag.
+    const cut = await handleRpc(n, "n1", "expand_run_step", { run_id: run!.run_id, step_id: 1, max_chars: 10 }, ctx);
     if (!cut.ok) throw new Error("expand failed");
-    expect((cut.result as any).narration).toHaveLength(50);
+    expect((cut.result as any).input).toHaveLength(10);
     expect((cut.result as any).truncated).toBe(true);
+    expect((cut.result as any).narration).toContain("x".repeat(400));
+    expect((cut.result as any).narration_truncated).toBe(false);
   });
 
-  it("flags narration cut at the storage limit as truncated", async () => {
+  it("flags narration cut at the storage limit on its own, on the running call, the timeline and expand", async () => {
     const n = new SessionStore({ hostName: "h" });
-    n.ingest({ harness: "claude-code", kind: "user_prompt", session_id: "n2", cwd: root, ts: 1, prompt: "go" });
-    n.setNarration("n2", "t1", "y".repeat(20_000)); // before the step exists (PreToolUse fetch)
-    const { run } = n.ingest({ harness: "claude-code", kind: "tool_result", session_id: "n2", cwd: root, ts: 2, tool: { name: "Bash", use_id: "t1", input: {}, output: "", is_error: false } });
+    const ev = { harness: "claude-code" as const, session_id: "n2", cwd: root };
+    n.ingest({ ...ev, kind: "user_prompt", ts: 1, prompt: "go" });
+    n.ingest({ ...ev, kind: "tool_start", ts: 2, tool: { name: "Bash", use_id: "t1", input: {}, is_error: false } });
+    n.setNarration("n2", "t1", "y".repeat(20_000)); // PreToolUse fetch: before the step exists
+    const live = await handleRpc(n, "n2", "get_run_tui_view", {}, ctx);
+    if (!live.ok) throw new Error("view failed");
+    const entry = (live.result as any).in_flight[0];
+    expect(entry.narration).toBe("y".repeat(8 * 1024)); // full stored text, not a clipped line
+    expect(entry.narration_truncated).toBe(true);
+    const { run } = n.ingest({ ...ev, kind: "tool_result", ts: 3, tool: { name: "Bash", use_id: "t1", input: {}, output: "", is_error: false } });
+    const done = await handleRpc(n, "n2", "get_run_tui_view", {}, ctx);
+    if (!done.ok) throw new Error("view failed");
+    expect((done.result as any).timeline[0]).toBe(`   says: "${"y".repeat(8 * 1024)}" (cut at the 8.0 KB storage limit)`);
     const e = await handleRpc(n, "n2", "expand_run_step", { run_id: run!.run_id, step_id: 1, max_chars: 64 * 1024 }, ctx);
     if (!e.ok) throw new Error("expand failed");
-    expect((e.result as any).truncated).toBe(true);
-    expect(Buffer.byteLength((e.result as any).narration)).toBeLessThanOrEqual(8 * 1024);
+    expect((e.result as any).narration_truncated).toBe(true);
+    expect((e.result as any).truncated).toBe(false); // input and output are whole
+    expect(Buffer.byteLength((e.result as any).narration)).toBe(8 * 1024);
+  });
+
+  it("past the per-response budget, clips older narration with a pointer and keeps the newest in full", async () => {
+    const n = new SessionStore({ hostName: "h" });
+    const ev = { harness: "claude-code" as const, session_id: "n4", cwd: root };
+    n.ingest({ ...ev, kind: "user_prompt", ts: 1, prompt: "go" });
+    const text = (i: number) => `Step ${i} findings:\n` + "z".repeat(7 * 1024);
+    for (let i = 1; i <= 6; i++) {
+      n.setNarration("n4", `u${i}`, text(i));
+      n.ingest({ ...ev, kind: "tool_result", ts: 1 + i, tool: { name: "Bash", use_id: `u${i}`, input: { command: `echo ${i}` }, output: "", is_error: false } });
+    }
+    n.setNarration("n4", "u7", "Short one.\nTwo lines.");
+    n.ingest({ ...ev, kind: "tool_result", ts: 8, tool: { name: "Bash", use_id: "u7", input: { command: "echo 7" }, output: "", is_error: false } });
+    const r = await handleRpc(n, "n4", "get_run_tui_view", {}, ctx);
+    if (!r.ok) throw new Error("view failed");
+    const says = ((r.result as any).timeline as string[]).filter((l) => l.startsWith("   says:"));
+    expect(says).toHaveLength(7);
+    // 7 + 4 * 7 KB fit in 32 KB; steps 1 and 2 are clipped to one line.
+    for (const i of [1, 2]) {
+      const flat = `Step ${i} findings: ` + "z".repeat(7 * 1024);
+      expect(says[i - 1]).toBe(`   says: "${flat.slice(0, 200)}..." (+${((flat.length - 200) / 1024).toFixed(1)} KB, expand #${i})`);
+    }
+    for (const i of [3, 4, 5, 6]) expect(says[i - 1]).toBe(`   says: "${text(i)}"`);
+    expect(says[6]).toBe('   says: "Short one.\nTwo lines."');
+    expect(Buffer.byteLength(says.join(""))).toBeLessThan(NARRATION_VIEW_BUDGET + 1024);
   });
 
   it("agy: narration keyed by result step reaches the running entry and the step", async () => {
@@ -116,7 +155,7 @@ describe("TUI tools", () => {
     n.setNarration("g1", agyStepKey(7), "Check 1 done.");
     const live = await handleRpc(n, "g1", "get_run_tui_view", {}, ctx);
     if (!live.ok) throw new Error("view failed");
-    expect((live.result as any).in_flight[0].narration).toBe('says: "Check 1 done."');
+    expect((live.result as any).in_flight[0].narration).toBe("Check 1 done.");
     n.ingest({ ...ev, kind: "tool_result", ts: 3, tool: { name: "run_command", use_id: "x", input: { CommandLine: "ls" }, output: "a", is_error: false, step_index: 7 } });
     const done = await handleRpc(n, "g1", "get_run_tui_view", {}, ctx);
     if (!done.ok) throw new Error("view failed");
@@ -133,7 +172,7 @@ describe("TUI tools", () => {
     n.setNarration("n3", "a", "Running the tests.");
     const live = await handleRpc(n, "n3", "get_run_tui_view", {}, ctx);
     if (!live.ok) throw new Error("view failed");
-    expect((live.result as any).in_flight.map((x: any) => x.narration)).toEqual(['says: "Running the tests."', 'says: "Typecheck in parallel."']);
+    expect((live.result as any).in_flight.map((x: any) => x.narration)).toEqual(["Running the tests.", "Typecheck in parallel."]);
     // b finishes first
     n.ingest({ ...ev, kind: "tool_result", ts: 4, tool: { name: "Bash", use_id: "b", input: { command: "npm run typecheck" }, output: "", is_error: false } });
     n.ingest({ ...ev, kind: "tool_result", ts: 5, tool: { name: "Bash", use_id: "a", input: { command: "npm test" }, output: "", is_error: false } });
@@ -166,8 +205,11 @@ describe("explore tools", () => {
 
   it("read_file reads slices, redacts, and enforces the sandbox", async () => {
     const r = await ok("read_file", { path: "src/auth/token.ts", start_line: 10, max_lines: 3 });
-    expect(r).toMatchObject({ path: "src/auth/token.ts", start_line: 10, end_line: 12, total_lines: 50, content: "line 10 retry\nline 11 retry\nline 12 retry", truncated: true });
-    expect((await ok("read_file", { path: "src/config.ts" })).content).not.toContain(secret);
+    expect(r).toMatchObject({ path: "src/auth/token.ts", start_line: 10, end_line: 12, total_lines: 50, file_content: "line 10 retry\nline 11 retry\nline 12 retry", truncated: true });
+    expect(r).not.toHaveProperty("content"); // ChatGPT drops JSON text blocks with a "content" field
+    const cfg = await ok("read_file", { path: "src/config.ts" });
+    expect(cfg.file_content).toContain("export const KEY");
+    expect(cfg.file_content).not.toContain(secret);
     expect(await errCode("read_file", { path: ".env" })).toBe("PATH_BLOCKED");
     expect(await errCode("read_file", { path: "up/outside.txt" })).toBe("PATH_OUTSIDE_SANDBOX");
     expect(await errCode("read_file", { path: "/etc/passwd" })).toBe("PATH_OUTSIDE_SANDBOX");
@@ -185,7 +227,7 @@ describe("explore tools", () => {
     const big: any = await img("read_file", { path: "huge.png" });
     expect(big.ok ? null : big.error.code).toBe("PAYLOAD_TOO_LARGE");
     const fake: any = await img("read_file", { path: "notreally.png" });
-    expect(fake.result.content).toBe("just text\n"); // extension alone doesn't make an image
+    expect(fake.result.file_content).toBe("just text\n"); // extension alone doesn't make an image
     expect((await img("read_file", { path: ".env" }) as any).error.code).toBe("PATH_BLOCKED");
     expect(sniffImage(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))).toBe("image/jpeg");
     expect(sniffImage(Buffer.from("GIF89a....", "latin1"))).toBe("image/gif");

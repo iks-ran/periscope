@@ -129,11 +129,11 @@ periscope hook-config claude-code \
 
 ## Companion Skill
 
-By default, cloud models often read `final_response` and stop there. This repo ships [`skills/periscope-auditor/SKILL.md`](./skills/periscope-auditor/SKILL.md) to guide the assistant through a funnel audit:
+By default, cloud models often read `final_response` and stop there. This repo ships [`skills/periscope-auditor/SKILL.md`](./skills/periscope-auditor/SKILL.md) to make the assistant your independent reviewer:
 
-1. Check live state (`in_flight`, pending questions, compaction, subagents).
-2. Read the folded timeline and `git status`, then drill into high-signal steps and scoped diffs.
-3. Align with you before calling `write_feedback`, and write `feedback.md` in the target repo's language.
+1. For a session with history, trace the ask, the agent's narration, the diff, the test steps and `final_response` against each other. For a new session, check the project's docs against its code.
+2. Report the live state (`in_flight`, pending questions, compaction, subagents), then each bug with its evidence, marked verified or suspected.
+3. Agree with you before writing anything: `feedback.md` holds only issues, suggestions and a sign-off, in the target repo's language.
 
 Load it directly in clients that support skills, or paste it into **Claude Projects**, **ChatGPT Custom GPTs**, or **Gemini Gems**.
 
@@ -143,8 +143,8 @@ Load it directly in clients that support skills, or paste it into **Claude Proje
 ```markdown
 ## External Review (`feedback.md`)
 When asked to check `feedback.md`, treat it as an independent review from an external auditor.
-Address all Required Changes, ignore or discuss Optional Notes as directed, and run the listed
-Verification Criteria before reporting completion.
+Weigh each issue and suggestion against the code, and raise disagreements with the user
+instead of applying them blindly.
 ```
 
 </details>
@@ -156,7 +156,7 @@ Verification Criteria before reporting completion.
 | :--- | :--- |
 | `list_sessions` | Active sessions across connected hosts with `pairing_token`, `session_key`, and live `activity` |
 | `connect_session` | Bind chat to a session by pairing token or `host:session_id`; returns metadata and latest run |
-| `get_run_tui_view` | Prompt, folded timeline (with the agent's text between tool calls as `says:` lines), final response, recent run IDs, plus `in_flight`, `compacting`, `subagents` |
+| `get_run_tui_view` | Prompt, folded timeline (with the agent's full text between tool calls as `says:` lines; older ones are clipped past 32 KB per response), final response, recent run IDs, plus `in_flight`, `compacting`, `subagents` |
 | `expand_run_step` | Full redacted arguments, output and preceding narration of one step |
 | `list_files` | Project directory tree (excludes `.git`, `node_modules`, and blocked files) |
 | `search_code` | Read-only code search via `rg` (Node fallback if absent) |

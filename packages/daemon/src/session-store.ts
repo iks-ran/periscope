@@ -52,11 +52,10 @@ export interface Step {
 }
 
 export interface Narration {
-  /** Redacted text, capped at LIMITS.narrationBytes. */
+  /** Redacted text, capped at LIMITS.narrationBytes (the only cut applied when stored). */
   text: string;
+  /** True only when LIMITS.narrationBytes cut the text. */
   truncated: boolean;
-  /** One-line form, shown in the timeline before the step / with the running call. */
-  line: string;
 }
 
 /** Tools that ask the human a question (both confirmed live: Claude Code, Codex 0.173). */
@@ -87,8 +86,8 @@ export interface InFlight {
   question?: unknown;
   /** Async question accepted by the harness, waiting for the human's reply prompt. */
   awaiting_reply?: boolean;
-  /** One-line narration that introduced this call (Claude Code). */
-  narration?: string;
+  /** Narration that introduced this call, as stored (full text, storage cap only). */
+  narration?: Narration;
 }
 
 export interface SubagentInfo {
@@ -420,7 +419,7 @@ export class SessionStore {
         const prev = rec.in_flight.get(key); // duplicate start: keep the first timestamp
         const entry = this.inFlightEntry(rec, key, ev.tool.name, id, ev.tool.input, prev?.since ?? ev.ts);
         if (prev?.awaiting_reply) entry.awaiting_reply = true;
-        if (id) entry.narration = rec.narrations.get(id)?.line;
+        if (id) entry.narration = rec.narrations.get(id);
         rec.in_flight.set(key, entry);
         while (rec.in_flight.size > LIMITS.inFlightPerSession) rec.in_flight.delete(rec.in_flight.keys().next().value!);
         break;
@@ -624,11 +623,11 @@ export class SessionStore {
     const rec = this.sessions.get(session_id);
     if (!rec || !text.trim() || rec.narrations.has(use_id)) return;
     const r = redactAndTruncate(text, LIMITS.narrationBytes);
-    const n: Narration = { text: r.text, truncated: r.truncated, line: `   says: "${clip(r.text, 200)}"` };
+    const n: Narration = { text: r.text, truncated: r.truncated };
     rec.narrations.set(use_id, n);
     while (rec.narrations.size > LIMITS.doneIdsPerSession) rec.narrations.delete(rec.narrations.keys().next().value!);
     const entry = rec.in_flight.get(use_id);
-    if (entry) entry.narration = n.line;
+    if (entry) entry.narration = n;
     for (let i = rec.runs.length - 1; i >= Math.max(0, rec.runs.length - 2); i--) {
       const step = rec.runs[i]!.steps.find((s) => narrationKey(s) === use_id);
       if (step && !step.narration) step.narration = n;

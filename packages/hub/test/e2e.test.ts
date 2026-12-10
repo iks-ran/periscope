@@ -101,12 +101,12 @@ describe("E2E", () => {
 
     expect((await tool(a, "get_run_tui_view")).json.prompt).toBe("task on alpha");
     expect((await tool(b, "get_run_tui_view")).json.prompt).toBe("task on beta");
-    expect((await tool(a, "read_file", { path: "README.md" })).json.content).toBe("# alpha\n");
-    expect((await tool(b, "read_file", { path: "README.md" })).json.content).toBe("# beta\n");
+    expect((await tool(a, "read_file", { path: "README.md" })).json.file_content).toBe("# alpha\n");
+    expect((await tool(b, "read_file", { path: "README.md" })).json.file_content).toBe("# beta\n");
 
     // explicit session_key override doesn't change the binding
-    expect((await tool(a, "read_file", { path: "README.md", session_key: "beta:beta-s" })).json.content).toBe("# beta\n");
-    expect((await tool(a, "read_file", { path: "README.md" })).json.content).toBe("# alpha\n");
+    expect((await tool(a, "read_file", { path: "README.md", session_key: "beta:beta-s" })).json.file_content).toBe("# beta\n");
+    expect((await tool(a, "read_file", { path: "README.md" })).json.file_content).toBe("# alpha\n");
 
     await tool(b, "write_feedback", { content: "beta review" });
     expect(fs.readFileSync(path.join(tmp, "beta-app", "feedback.md"), "utf8")).toBe("beta review");
@@ -130,11 +130,11 @@ describe("E2E", () => {
     expect(r.text).toMatch(/^HOST_OFFLINE/);
     expect(ms).toBeLessThan(50);
     // the other host is unaffected
-    expect((await tool(c, "read_file", { path: "README.md", session_key: "beta:beta-s" })).json.content).toBe("# beta\n");
+    expect((await tool(c, "read_file", { path: "README.md", session_key: "beta:beta-s" })).json.file_content).toBe("# beta\n");
 
     daemons.alpha!.hub.start();
     await until(() => hub.registry.isOnline("alpha"));
-    expect((await tool(c, "read_file", { path: "README.md" })).json.content).toBe("# alpha\n");
+    expect((await tool(c, "read_file", { path: "README.md" })).json.file_content).toBe("# alpha\n");
   });
 
   it("daemons resync automatically after a hub restart", async () => {
