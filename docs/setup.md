@@ -115,10 +115,17 @@ node ~/.local/share/periscope/current/packages/cli/src/periscope.ts daemon
 
 `scripts/install-local.sh` exports a committed revision into `~/.local/share/periscope/releases/<sha>` (with `npm ci --omit=dev`), swaps the `current` symlink atomically, and keeps the 2 most recent older releases.
 
+It then sets up the tools for [local review](#6-local-review-same-machine) (`scripts/install-agent-tools.sh`; skip with `--no-agent-tools`):
+
+- **`periscope` command:** `~/.local/bin/periscope` (`$PERISCOPE_BIN_DIR`), a small wrapper that runs `current` with the `node` found at install time.
+- **Skill:** `periscope-local-auditor` is linked into the user skills directory of each harness found on the machine: `~/.claude/skills` (`$CLAUDE_CONFIG_DIR`), `~/.codex/skills` (`$CODEX_HOME`) and `~/.gemini/config/skills` (Antigravity).
+
+Both point at `current`, so they follow upgrades and rollbacks. The script never replaces a file or link it did not create; it reports those and leaves them alone. To remove them, delete `~/.local/bin/periscope` and the `periscope-local-auditor` links.
+
 - **Upgrade:** `scripts/install-local.sh --restart` (hooks pick up the new symlink immediately; `--restart` restarts `periscope-daemon` if running as a user systemd service).
 - **Roll back:** `scripts/install-local.sh <older-sha> --restart`.
 
-Starting the daemon creates `~/.periscope/ingest-token` (`0600`) automatically for local hook authentication.
+Starting the daemon creates `~/.periscope/ingest-token` (`0600`) automatically for local hook authentication. Session state is snapshotted to `~/.periscope/state` (redacted; see [`security.md`](./security.md)), so restarts and upgrades keep recorded runs; on `SIGTERM`/`SIGINT` (e.g. `systemctl --user restart`) the daemon writes pending snapshots before exiting.
 
 ### Example `systemd` user unit (Daemon)
 
@@ -182,7 +189,38 @@ For Claude Code and Codex, the generated config hooks `PreToolUse`, `PreCompact`
 
 ---
 
-## 6. Configuration Reference
+## 6. Local Review (Same Machine)
+
+Another agent on the same machine can review a session without the hub or a chat client, for example Codex checking what Claude Code did in the same repository. Run these from the project directory:
+
+```bash
+periscope sessions [--all]                                       # sessions for this directory (see below)
+periscope view [<session>] [<run_id>]                            # prompt, timeline with narration, live state, final response
+periscope expand [<session>] <run_id> <step_id> [--max-chars N]  # one step's full input and output
+```
+
+`periscope` is the wrapper that `scripts/install-local.sh` puts in `~/.local/bin` ([section 3](#3-dev-machines-daemon--local-releases)). Without it, run `node ~/.local/share/periscope/current/packages/cli/src/periscope.ts`.
+
+- **Matching:** `sessions` lists sessions whose directory is this one, a subdirectory, a parent (not your home directory or `/`), or in the same git repository, worktrees included. `--all` lists every session.
+- **Choosing a session:** `<session>` is an id or a unique prefix of one. Without it, `view` and `expand` pick the most recently active matching session that is not the caller's own. A session is the caller's own when its id is in the caller's environment, such as Claude Code's `CLAUDE_CODE_SESSION_ID` or Antigravity's `ANTIGRAVITY_CONVERSATION_ID`.
+- **Started by another agent:** a reviewer launched by another agent inherits that agent's id. `view` says it skipped that session, and naming the session views it anyway.
+- **JSON:** add `--json` for machine-readable output.
+
+The commands read the daemon's snapshots in `~/.periscope/state` (`$PERISCOPE_HOME/state`) directly. They do not contact the daemon, need no ingest token, and never change anything. Live state is as of the last snapshot: written about every 1.5 s while an agent works, and at once on Stop.
+
+The reviewing agent should use [`skills/periscope-local-auditor/SKILL.md`](../skills/periscope-local-auditor/SKILL.md). `scripts/install-local.sh` links it into Claude Code, Codex and Antigravity when they are installed; for any other harness, paste it into the prompt.
+
+Harness sandboxes, as tested on Linux with Claude Code, Codex 0.177 and `agy` 1.5.30:
+
+| Reviewer harness (sandbox on) | Works? |
+| :--- | :--- |
+| Claude Code (bash sandbox) | Yes. Loopback to the daemon is refused there, which is why the commands read files instead. |
+| Codex (`codex sandbox` profiles `:workspace` and `:read-only`) | Yes. |
+| Antigravity (`agy` with the terminal sandbox) | Only when started with `--add-dir ~/.periscope/state --add-dir ~/.local/share/periscope`; otherwise both directories are hidden. The shell then started in the last added directory, so `cd` to the project before running the commands. |
+
+---
+
+## 7. Configuration Reference
 
 | Variable | Component | Default / Notes |
 | :--- | :--- | :--- |
@@ -201,7 +239,7 @@ For Claude Code and Codex, the generated config hooks `PreToolUse`, `PreCompact`
 | `DAEMON_PORT` | daemon, hook | `47891` (binds `127.0.0.1` only) |
 | `HOST_NAME` | daemon | `os.hostname()` |
 | `FEEDBACK_FILENAME` | daemon | `feedback.md` — the one file `write_feedback` overwrites in each project root (plain name, not on the blocklist) |
-| `PERISCOPE_HOME` | daemon, hook | `~/.periscope` (stores `ingest-token`) |
+| `PERISCOPE_HOME` | daemon, hook, local review | `~/.periscope` (stores `ingest-token` and the `state/` snapshots) |
 | `PERISCOPE_RG` | daemon | `rg` resolved from `PATH` |
 | `PERISCOPE_ALLOW_IMAGES` | daemon | off — set to `1` to allow `read_file` to return PNG/JPEG/GIF/WebP (≤ 2 MB) as MCP image blocks (images are **not** secret-redacted) |
 | `BRIDGE_HOOK_TIMEOUT_MS` | hook | `300` |

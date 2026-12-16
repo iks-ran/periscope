@@ -22,11 +22,11 @@ Guidance for coding agents and contributors working in this repository.
 
 - `packages/shared` — wire protocol (`protocol.ts`, zod-validated frames) and secret redaction (`redact.ts`).
 - `packages/hook` — CLI hook entrypoint and harness adapters (`claude-code`, `codex`, `antigravity`).
-- `packages/daemon` — in-memory session store & ring buffers, TUI folding, path sandbox, read-only tools + atomic `write_feedback`, transcript enrichment, host info, Tailscale WS client.
+- `packages/daemon` — session store & ring buffers (snapshotted to `~/.periscope/state` by `persist.ts`), TUI folding, path sandbox, read-only tools + atomic `write_feedback`, transcript enrichment, host info, Tailscale WS client, local audit commands (`local-audit.ts`: `periscope sessions/view/expand`, read-only over the snapshots).
 - `packages/hub` — bind-address hard checks, OAuth 2.1 resource server, host registry & RPC router, per-session MCP server (10 tools).
-- `packages/cli` — unified `periscope` bin (lazy-imports `hook` / `daemon` / `hub` / `hook-config`).
+- `packages/cli` — unified `periscope` bin (lazy-imports `hook` / `daemon` / `hub` / `hook-config` / local audit).
 - `docs/` — setup (`setup.md`), security (`security.md`), harness payload research (`harness-adapters.md`), SVG visuals (`assets/`).
-- `skills/periscope-auditor/SKILL.md` — companion auditor skill for cloud chat assistants.
+- `skills/periscope-auditor/SKILL.md` — companion auditor skill for cloud chat assistants; `skills/periscope-local-auditor/SKILL.md` — the same role for a reviewer agent on the same machine (local audit commands).
 - `configs/` — example hook JSON shapes (`periscope hook-config <harness>` generates real absolute-path configs).
 
 ## Non-Negotiable Security Invariants
@@ -40,9 +40,11 @@ Do not weaken any of these, and keep automated test coverage for all of them:
 
 ## Key Design Decisions
 
-- **Role split:** Human decides, cloud assistant observes/advises, local agent executes. Periscope only carries information. `PermissionRequest` forwarding, remote question answering, live stdout streaming, and hook prompt injection are intentionally out of scope.
+- **Role split:** Human decides, cloud assistant (or a reviewer agent on the same machine, through the local audit commands) observes/advises, local agent executes. Periscope only carries information. `PermissionRequest` forwarding, remote question answering, live stdout streaming, and hook prompt injection are intentionally out of scope.
 - **Live observability rules:** Keep `SessionStatus` as `idle | working | ended` and express live state in optional fields (`activity`, `in_flight`, `compacting`, `subagents`). Never guess that a long-running tool finished via fixed timeouts; report `running`/`unknown` with timestamps until a matching end event, `Stop`, or a new prompt arrives. Handle out-of-order/duplicate events by `use_id`.
+- **Session snapshots:** The daemon persists only what its store already holds (redacted, bounded) as versioned files (`version: 1`): `session.json` plus one file per run, rewriting only changed runs. Change the format only with a new version. A restored running call becomes `unknown` (keeping `since`) rather than being guessed finished.
+- **Local audit commands:** `periscope sessions/view/expand` read the snapshots straight from disk: no daemon connection and no ingest token (reviewer sandboxes often block loopback, and the token can inject events). They never write, chmod or delete under the state directory, re-redact on load, show live state as written with the snapshot's age (no "finished" guesses), and strip terminal escapes from agent text.
 - **Antigravity `PreToolUse`:** Antigravity has no neutral `PreToolUse` output (`{}` denies, `allow` auto-approves). Periscope never hooks it, and the adapter's fail-safe output remains `{"decision":"ask"}`. Live tools and `ask_question` come from transcript polling; subagents fold into the root via `rootConversationId`.
 - **Images:** `read_file` returns PNG/JPEG/GIF/WebP (magic-byte sniffed, ≤ 2 MB) only when `PERISCOPE_ALLOW_IMAGES=1` (off by default because image bytes cannot be redacted).
 - **Host info:** `get_host_info` returns a fixed allowlist of technical fields only; never dump env vars, usernames, home paths, or network IDs. Binary version probes run at most once per daemon lifetime, never per hook event.
-- **Local release deployment:** On dev machines, run the daemon and hooks from `~/.local/share/periscope/current` (installed from a committed ref via `scripts/install-local.sh`), never from a live working tree.
+- **Local release deployment:** On dev machines, run the daemon and hooks from `~/.local/share/periscope/current` (installed from a committed ref via `scripts/install-local.sh`), never from a live working tree. The same script (through `scripts/install-agent-tools.sh`) puts a `periscope` wrapper in `~/.local/bin` and links the local auditor skill into each harness found; both follow `current`, and it never replaces files it did not create.

@@ -49,8 +49,9 @@
 | 组件 | 运行位置 | 职责 |
 | :--- | :--- | :--- |
 | **`periscope hook`** | 开发机（随事件触发） | 把各 Harness 的 stdin JSON 标准化后 POST 到 `127.0.0.1:47891`。不输出多余 stdout（Antigravity 返回其必需的 JSON），永远 exit `0`，`300 ms` 超时即放弃。 |
-| **`periscope daemon`** | 开发机（常驻服务） | 内存保存每会话最近 20 轮 run × 200 步（入库脱敏），折叠时间线，按需从本地 transcript 补全字段，并通过 Tailscale 暴露沙箱化的只读工具。 |
+| **`periscope daemon`** | 开发机（常驻服务） | 保存每会话最近 20 轮 run × 200 步（入库脱敏），并快照到 `~/.periscope/state`，重启后不丢失；折叠时间线，按需从本地 transcript 补全字段，并通过 Tailscale 暴露沙箱化的只读工具。 |
 | **`periscope hub`** | 常驻 Tailnet 节点 | 双端口隔离：南向 WebSocket（`:8788`）仅绑 Tailscale IP；北向 `/mcp`（`127.0.0.1:8787`）走 `tailscale funnel` + OAuth 2.1。 |
+| **`periscope sessions` / `view` / `expand`** | 开发机（按需运行） | 只读的[本机审查](#本机审查同一台机器)：供同一台机器上的另一个 Agent 使用，直接从磁盘读取 daemon 的快照，不连接 daemon，也不需要 token。 |
 
 ## Harness 支持情况
 
@@ -81,6 +82,7 @@
 | **公网 → Hub** | 仅通过 `tailscale funnel` 暴露 `127.0.0.1:8787`。用 IdP 的 JWKS 校验 Bearer JWT（`iss`、`aud`、`exp`），再过单用户白名单（缺/错 Token 返 `401`，非白名单返 `403`）。Token 不落日志、不转发。 |
 | **Hub ↔ Daemon** | 南向启动时直接拒绝 `0.0.0.0`、`::`、局域网 IP 和主机名，仅允许 Tailscale IP（测试允许 `127.0.0.1`），建连时校验对端地址。 |
 | **Hook → Daemon** | 仅走本机回环，用 `0600` 权限的每机独立 Token（`~/.periscope/ingest-token`）鉴权。 |
+| **本机审查方 → 快照** | `periscope sessions/view/expand` 只读取 `~/.periscope/state`（读取时重新脱敏），不持有 token，无法注入事件；Agent 文本中的终端转义序列会被去除。 |
 | **远端模型 → 磁盘** | 所有路径经 `realpath` 校验锁死在会话 `cwd` 内。屏蔽敏感文件（`.env*` 仅放行 `.env.example/.sample/.template`，拦截私钥/证书、`.npmrc`、`.netrc`、`.git/config`、`.ssh/`、`.aws/` 等），所有工具（包括 git status 和 diff）按文件名统一屏蔽。所有出站文本经过基于模式匹配的密钥脱敏。`write_feedback` 不接路径参数，原子替换那一个配置好的反馈文件。 |
 
 > [!WARNING]
@@ -136,6 +138,18 @@ periscope hook-config claude-code \
 3. 和你对齐后才写文件：`feedback.md` 只写问题、建议和署名，并按目标仓库的工作语言写。
 
 支持 Skill 的客户端直接导入；其他客户端可直接粘贴到 **Claude Projects**、**ChatGPT Custom GPT** 或 **Gemini Gems** 里。
+
+## 本机审查（同一台机器）
+
+同一台机器上的另一个 Agent（比如用 Codex 检查 Claude Code 在同一仓库里做的事）不经过 Hub 也能审查会话：
+
+```bash
+periscope sessions                         # 当前目录、所在 git 仓库及其 worktree 的会话
+periscope view [<session>] [<run_id>]      # prompt、带叙述的时间线、实时状态、最终回复
+periscope expand [<session>] <run_id> <step_id>
+```
+
+`scripts/install-local.sh` 会在 `~/.local/bin` 放一个 `periscope` 命令（调用已安装版本的包装脚本），并把 [`periscope-local-auditor`](./skills/periscope-local-auditor/SKILL.md) Skill 链接到本机已安装的 Claude Code、Codex 和 Antigravity 中（`--no-agent-tools` 可跳过这两步）。这些命令直接读取 `~/.periscope/state` 中已脱敏的快照：不连接 daemon，也不需要 ingest token，所以在屏蔽 loopback 的 Harness 沙箱里也能用，而且不改动任何文件。各 Harness 的沙箱说明见 [`docs/setup.md`](./docs/setup.md#6-local-review-same-machine)（英文）。
 
 <details>
 <summary><strong>可选：放进项目 <code>CLAUDE.md</code> / <code>AGENTS.md</code> 的 4 行说明</strong></summary>

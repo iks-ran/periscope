@@ -36,7 +36,7 @@
     <!-- Daemon box -->
     <rect x="42" y="192" width="280" height="90" rx="8" fill="#090d14" stroke="#38bdf8" stroke-width="1.4" />
     <text x="58" y="216" fill="#f1f5f9" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="13.5" font-weight="700">periscope daemon</text>
-    <text x="58" y="236" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">20 runs × 200 steps in memory (redacted)</text>
+    <text x="58" y="236" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">20 runs × 200 steps (redacted), on disk</text>
     <text x="58" y="254" fill="#86efac" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">realpath sandbox · secret blocklist</text>
     <text x="58" y="271" fill="#c4b5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">only write: &lt;project&gt;/feedback.md</text>
   </g>

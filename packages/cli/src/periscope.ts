@@ -7,6 +7,8 @@
  *   hook-config <harness> [--cli <abs path>]
  *                            print a hook config (JSON) using absolute paths to node + this CLI
  *                            (--cli: e.g. the stable ~/.local/share/periscope/current/... path)
+ *   sessions | view | expand local, read-only audit of sessions on this machine, read from the
+ *                            daemon's snapshots on disk (`periscope sessions --help`)
  *
  * Subcommands are imported lazily so `hook` doesn't pay for the daemon/hub deps.
  */
@@ -41,7 +43,36 @@ async function main(): Promise<void> {
     }
     case "daemon": {
       const { startDaemon } = await import("@periscope/daemon");
-      await startDaemon(process.env);
+      const daemon = await startDaemon(process.env);
+      // systemd stop/restart sends SIGTERM: write pending session snapshots, then exit 0.
+      let stopping = false;
+      const stop = () => {
+        if (stopping) return;
+        stopping = true;
+        setTimeout(() => process.exit(0), 3000).unref(); // close() flushes first; don't hang on sockets
+        daemon.close().then(
+          () => process.exit(0),
+          (e: unknown) => {
+            process.stderr.write(`periscope daemon: shutdown: ${e instanceof Error ? e.message : String(e)}\n`);
+            process.exit(1);
+          },
+        );
+      };
+      process.on("SIGTERM", stop);
+      process.on("SIGINT", stop);
+      return;
+    }
+    case "sessions":
+    case "view":
+    case "expand": {
+      const { runLocalAudit } = await import("@periscope/daemon/local-audit");
+      process.stdout.on("error", (e: NodeJS.ErrnoException) => process.exit(e.code === "EPIPE" ? 0 : 1)); // e.g. piped into head
+      process.exitCode = runLocalAudit(cmd, rest, {
+        env: process.env,
+        cwd: process.cwd(),
+        out: (s) => process.stdout.write(s),
+        err: (s) => process.stderr.write(s),
+      });
       return;
     }
     case "hub": {
@@ -50,7 +81,9 @@ async function main(): Promise<void> {
       return;
     }
     default:
-      process.stderr.write("usage: periscope hook <claude-code|codex|antigravity|generic> <Event> | hook-config <harness> | daemon | hub\n");
+      process.stderr.write(
+        "usage: periscope hook <claude-code|codex|antigravity|generic> <Event> | hook-config <harness> | daemon | hub | sessions | view | expand\n",
+      );
       process.exit(cmd === undefined || cmd === "help" || cmd === "--help" ? 0 : 2);
   }
 }

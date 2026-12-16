@@ -106,7 +106,7 @@ function timelineLines(steps: Step[]): string[] {
   });
 }
 
-function getRunTuiView(rec: SessionRecord, raw: unknown) {
+export function getRunTuiView(rec: SessionRecord, raw: unknown) {
   const { run_id } = RunViewArgs.parse(raw);
   const run = findRun(rec, run_id);
   return {
@@ -148,7 +148,13 @@ function liveView(rec: SessionRecord, run: SessionRecord["runs"][number]): Recor
         ...(e.awaiting_reply ? { awaiting_reply: true } : {}),
       }));
     }
-    if (rec.compacting) out.compacting = { trigger: rec.compacting.trigger ?? null, instructions: rec.compacting.instructions ?? null, since: rec.compacting.since };
+    if (rec.compacting)
+      out.compacting = {
+        trigger: rec.compacting.trigger ?? null,
+        instructions: rec.compacting.instructions ?? null,
+        since: rec.compacting.since,
+        ...(rec.compacting.state ? { state: rec.compacting.state } : {}),
+      };
   }
   const end = run.ended_at ?? Infinity;
   const subs = [...rec.subagents.values()].filter((t) => t.last_ts >= run.started_at && t.started_at <= end);
@@ -169,7 +175,7 @@ const ExpandArgs = z.object({
   max_chars: z.number().int().positive().max(64 * 1024).default(20_000),
 });
 
-function expandRunStep(rec: SessionRecord, raw: unknown) {
+export function expandRunStep(rec: SessionRecord, raw: unknown) {
   const a = ExpandArgs.parse(raw);
   const run = findRun(rec, a.run_id);
   const step = run.steps.find((s) => s.step_id === a.step_id);

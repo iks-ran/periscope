@@ -49,8 +49,9 @@ Coding agents are fast at writing code and bad at grading their own homework. A 
 | Component | Runs on | What it does |
 | :--- | :--- | :--- |
 | **`periscope hook`** | Dev machine (per event) | Normalizes harness stdin JSON and POSTs to `127.0.0.1:47891`. Prints nothing (except JSON required by Antigravity), always exits `0`, times out at `300 ms`. |
-| **`periscope daemon`** | Dev machine (service) | Keeps the last 20 runs × 200 steps per session in memory (redacted), folds timelines, enriches missing fields from transcripts, and serves sandboxed tools over Tailscale. |
+| **`periscope daemon`** | Dev machine (service) | Keeps the last 20 runs × 200 steps per session (redacted), snapshotted to `~/.periscope/state` so a restart keeps them; folds timelines, enriches missing fields from transcripts, and serves sandboxed tools over Tailscale. |
 | **`periscope hub`** | Always-on tailnet host | Dual-port isolated server: Tailscale-only southbound WebSocket (`:8788`) and loopback northbound `/mcp` (`127.0.0.1:8787`) behind `tailscale funnel` + OAuth 2.1. |
+| **`periscope sessions` / `view` / `expand`** | Dev machine (on demand) | Read-only [local review](#local-review-same-machine) for another agent on the same machine: reads the daemon's snapshots from disk, with no daemon connection and no token. |
 
 ## Harness Support
 
@@ -81,6 +82,7 @@ Every boundary below is enforced in code, not by model prompts. Full threat mode
 | **Public → Hub** | Only `127.0.0.1:8787` is published via `tailscale funnel`. Bearer JWT verified against your IdP's JWKS (`iss`, `aud`, `exp`), then checked against a fail-closed single-user allowlist (`401` on missing/bad token, `403` on wrong user). Tokens are never logged or forwarded. |
 | **Hub ↔ Daemons** | Southbound refuses `0.0.0.0`, `::`, LAN IPs, and hostnames at startup. Only Tailscale IPs (or `127.0.0.1` in tests) are accepted, and peer IPs are verified on connect. |
 | **Hook → Daemon** | Loopback only, authenticated with a `0600` per-machine token (`~/.periscope/ingest-token`). |
+| **Local reviewer → Snapshots** | `periscope sessions/view/expand` only read `~/.periscope/state` (redacted again on load) and hold no token, so they cannot inject events; terminal escape sequences in agent text are stripped. |
 | **Remote model → Disk** | All paths go through `realpath` and must stay inside the session `cwd`. Secret files (`.env*` except `.env.example/.sample/.template`, keys/certs, `.npmrc`, `.netrc`, `.git/config`, `.ssh/`, `.aws/`, etc.) are blocked by name in every tool, including git status and diffs. All outbound text passes through pattern-based secret redaction. `write_feedback` takes no path argument and atomically replaces the one configured feedback file. |
 
 > [!WARNING]
@@ -136,6 +138,18 @@ By default, cloud models often read `final_response` and stop there. This repo s
 3. Agree with you before writing anything: `feedback.md` holds only issues, suggestions and a sign-off, in the target repo's language.
 
 Load it directly in clients that support skills, or paste it into **Claude Projects**, **ChatGPT Custom GPTs**, or **Gemini Gems**.
+
+## Local Review (Same Machine)
+
+A second agent on the same machine, such as Codex checking Claude Code's work in the same repository, can review a session without the hub:
+
+```bash
+periscope sessions                         # sessions for this directory, its git repo and worktrees
+periscope view [<session>] [<run_id>]      # prompt, timeline with narration, live state, final response
+periscope expand [<session>] <run_id> <step_id>
+```
+
+`scripts/install-local.sh` puts this `periscope` command in `~/.local/bin` (a wrapper around the installed release) and links the [`periscope-local-auditor`](./skills/periscope-local-auditor/SKILL.md) skill into Claude Code, Codex and Antigravity, whichever are installed (`--no-agent-tools` skips both). The commands read the daemon's redacted snapshots in `~/.periscope/state` directly. They need no daemon connection and no ingest token, so they work inside harness sandboxes that block loopback, and they change nothing. Sandbox notes for each harness are in [`docs/setup.md`](./docs/setup.md#6-local-review-same-machine).
 
 <details>
 <summary><strong>Optional: local agent note for <code>CLAUDE.md</code> / <code>AGENTS.md</code></strong></summary>

@@ -1,5 +1,5 @@
 /**
- * In-memory session/run/step store with ring buffers.
+ * In-memory session/run/step store with ring buffers (snapshotted to disk by persist.ts).
  *
  * Everything is redacted BEFORE storage (redact-then-truncate), so nothing that
  * leaves the daemon can carry a raw secret, whichever tool returns it.
@@ -144,7 +144,8 @@ export interface SessionRecord {
   /** Tool calls started but not yet confirmed finished (main agent only). */
   in_flight: Map<string, InFlight>;
   done_ids: string[];
-  compacting?: { trigger?: string; instructions?: string; since: number };
+  /** state "unknown": restored after a daemon restart, so it may have ended meanwhile. */
+  compacting?: { trigger?: string; instructions?: string; since: number; state?: "unknown" };
   /** Subagents seen via SubagentStart (or their tool calls), keyed by agent id. */
   subagents: Map<string, SubagentInfo>;
   /** Narration recovered per use_id (bounded), kept until the call's step exists. */
@@ -158,6 +159,11 @@ export interface StoreOptions {
   /** Resolve the git branch for a cwd (async, best effort). */
   getBranch?: (cwd: string) => Promise<string>;
   onChange?: (change: StoreChange) => void;
+  /**
+   * Something to persist changed: session metadata/live state, plus the listed runs.
+   * `urgent` (Stop, session end) asks for an immediate write instead of a throttled one.
+   */
+  onDirty?: (session_id: string, run_ids: string[], urgent: boolean) => void;
 }
 
 /** Deep-redact every string in a JSON-ish value and cap its size. */
@@ -253,6 +259,25 @@ export class SessionStore {
     this.opts.onChange?.({ type: "upsert", session: this.summary(s) });
   }
 
+  private dirty(rec: SessionRecord, runs: (Run | undefined)[] = [], urgent = false): void {
+    if (!this.opts.onDirty || this.sessions.get(rec.session_id) !== rec) return;
+    const ids = new Set<string>();
+    for (const r of runs) if (r) ids.add(r.run_id);
+    this.opts.onDirty(rec.session_id, [...ids], urgent);
+  }
+
+  /**
+   * Add a session loaded from disk (persist.ts). Its pairing token is derived again from this
+   * daemon's host name. Returns false if the id is already live.
+   */
+  restore(rec: SessionRecord): boolean {
+    if (this.sessions.has(rec.session_id)) return false;
+    rec.pairing_token = pairingToken(this.opts.hostName, rec.project, rec.session_id);
+    this.sessions.set(rec.session_id, rec);
+    this.refreshBranch(rec);
+    return true;
+  }
+
   /** Get or create (also for mid-session events after a daemon restart). Throws if cwd is unusable. */
   private ensure(ev: HookEvent): SessionRecord {
     const existing = this.sessions.get(ev.session_id);
@@ -290,6 +315,7 @@ export class SessionStore {
         if (b !== rec.branch && this.sessions.get(rec.session_id) === rec) {
           rec.branch = b;
           this.emit(rec);
+          this.dirty(rec);
         }
       },
       () => {},
@@ -321,6 +347,7 @@ export class SessionStore {
    */
   ingest(ev: HookEvent): { session: SessionRecord; run?: Run; step?: Step } {
     const rec = this.ensure(ev);
+    const lastBefore = rec.runs[rec.runs.length - 1];
     rec.last_activity_at = Math.max(rec.last_activity_at, ev.ts);
     if (ev.transcript_path) rec.transcript_path = ev.transcript_path;
     let out: { session: SessionRecord; run?: Run; step?: Step } = { session: rec };
@@ -494,6 +521,8 @@ export class SessionStore {
       }
     }
     this.emit(rec);
+    // Superset of the runs this event can touch: the one open before it and the newest now.
+    this.dirty(rec, [lastBefore, rec.runs[rec.runs.length - 1]], ev.kind === "stop" || ev.kind === "session_end");
     return out;
   }
 
@@ -588,29 +617,36 @@ export class SessionStore {
       changed = true;
     }
     while (rec.in_flight.size > LIMITS.inFlightPerSession) rec.in_flight.delete(rec.in_flight.keys().next().value!);
-    if (changed) this.emit(rec);
+    if (changed) {
+      this.emit(rec);
+      this.dirty(rec);
+    }
     return changed;
   }
 
   /** Late output from transcript enrichment. */
   setStepOutput(session_id: string, run_id: string, step_id: number, output: string): void {
     const rec = this.sessions.get(session_id);
-    const step = rec?.runs.find((r) => r.run_id === run_id)?.steps.find((s) => s.step_id === step_id);
+    const run = rec?.runs.find((r) => r.run_id === run_id);
+    const step = run?.steps.find((s) => s.step_id === step_id);
     if (!rec || !step) return;
     const o = redactAndTruncate(output, LIMITS.fieldBytes);
     step.output = o.text;
     step.output_truncated = o.truncated;
     step.line = redactSecrets(foldStep(step, rec.cwd));
+    this.dirty(rec, [run]);
   }
 
   /** Late exit status from transcript enrichment (Codex shell calls). */
   setStepExit(session_id: string, run_id: string, step_id: number, exit_code: number, failed: boolean): void {
     const rec = this.sessions.get(session_id);
-    const step = rec?.runs.find((r) => r.run_id === run_id)?.steps.find((s) => s.step_id === step_id);
+    const run = rec?.runs.find((r) => r.run_id === run_id);
+    const step = run?.steps.find((s) => s.step_id === step_id);
     if (!rec || !step) return;
     step.exit_code = exit_code;
     if (failed) step.is_error = true;
     step.line = redactSecrets(foldStep(step, rec.cwd));
+    this.dirty(rec, [run]);
   }
 
   /**
@@ -628,10 +664,15 @@ export class SessionStore {
     while (rec.narrations.size > LIMITS.doneIdsPerSession) rec.narrations.delete(rec.narrations.keys().next().value!);
     const entry = rec.in_flight.get(use_id);
     if (entry) entry.narration = n;
+    const touched: Run[] = [];
     for (let i = rec.runs.length - 1; i >= Math.max(0, rec.runs.length - 2); i--) {
       const step = rec.runs[i]!.steps.find((s) => narrationKey(s) === use_id);
-      if (step && !step.narration) step.narration = n;
+      if (step && !step.narration) {
+        step.narration = n;
+        touched.push(rec.runs[i]!);
+      }
     }
+    this.dirty(rec, touched);
   }
 
   /** True once narration for this call was recovered (skip a second transcript read). */
@@ -640,8 +681,11 @@ export class SessionStore {
   }
 
   setFinalResponse(session_id: string, run_id: string, text: string): void {
-    const run = this.sessions.get(session_id)?.runs.find((r) => r.run_id === run_id);
-    if (run && !run.final_response) run.final_response = redactAndTruncate(text, LIMITS.finalResponseBytes).text;
+    const rec = this.sessions.get(session_id);
+    const run = rec?.runs.find((r) => r.run_id === run_id);
+    if (!rec || !run || run.final_response) return;
+    run.final_response = redactAndTruncate(text, LIMITS.finalResponseBytes).text;
+    this.dirty(rec, [run]);
   }
 
   /** Mark stale sessions ended; evict ended sessions after 24 h of inactivity. */
@@ -654,6 +698,7 @@ export class SessionStore {
       } else if (rec.status !== "ended" && idle > LIMITS.staleAfterMs) {
         rec.status = "ended";
         this.emit(rec);
+        this.dirty(rec);
       }
     }
   }
@@ -677,7 +722,7 @@ function pushStep(run: Run, step: Step): void {
 }
 
 /** Latest prompt the human typed (subagent reports don't count). */
-function lastHumanPrompt(s: SessionRecord): string {
+export function lastHumanPrompt(s: SessionRecord): string {
   for (let i = s.runs.length - 1; i >= 0; i--) if (!s.runs[i]!.origin) return s.runs[i]!.prompt;
   return "";
 }
@@ -688,7 +733,7 @@ export function activityOf(s: SessionRecord): SessionActivity | undefined {
   const all = [...s.in_flight.values()];
   const q = all.filter((e) => e.question !== undefined).pop();
   if (q) return { kind: "question", label: clip(questionLabel(q.question), 160), since: q.since, state: q.state };
-  if (s.compacting) return { kind: "compacting", label: `compacting [${s.compacting.trigger ?? "?"}]`, since: s.compacting.since, state: "running" };
+  if (s.compacting) return { kind: "compacting", label: `compacting [${s.compacting.trigger ?? "?"}]`, since: s.compacting.since, state: s.compacting.state ?? "running" };
   const t = all.sort((a, b) => b.since - a.since)[0];
   if (t) return { kind: "tool", label: clip(t.line, 160), since: t.since, state: t.state };
   return undefined;
@@ -709,7 +754,7 @@ function questionLabel(q: unknown): string {
 export const agyStepKey = (n: number) => `agy-step:${n}`;
 
 /** Key narration is stored under: agy steps by result step (hook ids are unreliable there), else use_id. */
-const narrationKey = (s: { use_id?: string; step_index?: number }) => (s.step_index !== undefined ? agyStepKey(s.step_index) : s.use_id);
+export const narrationKey = (s: { use_id?: string; step_index?: number }) => (s.step_index !== undefined ? agyStepKey(s.step_index) : s.use_id);
 
 /**
  * Untrusted display metadata (subagent name/type/model, tool names, triggers): redact THEN

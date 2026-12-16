@@ -1,5 +1,6 @@
 /**
  * Local daemon: loopback ingest for hook events + southbound WS client to the hub.
+ * Session state is snapshotted to ~/.periscope/state (persist.ts) and restored on start.
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -8,6 +9,7 @@ import path from "node:path";
 import { DEFAULT_DAEMON_PORT, HookEvent, INGEST_TOKEN_HEADER } from "@periscope/shared/protocol";
 import { loadOrCreateIngestToken, tokensEqual } from "./ingest-token.ts";
 import { HostInfo } from "./host-info.ts";
+import { SessionPersistence } from "./persist.ts";
 import { agyStepKey, SessionStore } from "./session-store.ts";
 import { gitBranch, handleRpc, type ToolContext } from "./tools.ts";
 import { agyCallState, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "./transcripts.ts";
@@ -67,10 +69,15 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
   ctx.hostInfo = new HostInfo({ transcriptRoots: roots, findBin: (b) => findOnPath(b, env) });
 
   let hub: HubClient;
+  let persist: SessionPersistence | undefined;
   const store = new SessionStore({
     hostName: cfg.hostName,
     getBranch: gitBranch,
-    onChange: (c) => hub?.send(c.type === "upsert" ? { type: "session_upsert", session: c.session } : { type: "session_remove", session_id: c.session_id }),
+    onChange: (c) => {
+      hub?.send(c.type === "upsert" ? { type: "session_upsert", session: c.session } : { type: "session_remove", session_id: c.session_id });
+      if (c.type === "remove") persist?.remove(c.session_id);
+    },
+    onDirty: (id, runs, urgent) => persist?.markDirty(id, runs, urgent),
   });
   hub = new HubClient({
     url: cfg.hubWsUrl,
@@ -153,9 +160,24 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
     }
   };
 
+  // Snapshots are restored only once this daemon owns the port: a duplicate daemon that hits
+  // EADDRINUSE must not touch them (load and sweep delete expired ones). It runs synchronously
+  // in the listen callback, so no request is handled before it ends, and before host_sync.
+  const state = new SessionPersistence({ dir: path.join(cfg.home, "state"), store, log });
+  persist = state;
+  const restore = () => {
+    let restored = 0;
+    for (const rec of state.load()) if (store.restore(rec)) restored++;
+    store.sweep(Date.now());
+    for (const rec of store.all()) if (rec.harness === "antigravity" && rec.status === "working") pollAgy(rec.session_id);
+    if (restored) log(`restored ${restored} session(s) from disk`);
+  };
+
+  let stopping = false;
   const server = http.createServer((req, res) => {
     const reply = (code: number, body = "") => {
-      res.writeHead(code, { "content-type": "text/plain" }).end(body);
+      // While shutting down, don't keep the socket alive after this response: close() waits for it.
+      res.writeHead(code, { "content-type": "text/plain", ...(stopping ? { connection: "close" } : {}) }).end(body);
     };
     if (req.method === "GET" && req.url === "/healthz") return reply(200, hub.connected ? "ok hub=connected" : "ok hub=disconnected");
     if (req.method !== "POST" || req.url !== "/ingest") return reply(404);
@@ -190,7 +212,19 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(cfg.port, "127.0.0.1", () => resolve()); // hardcoded loopback
+    // Hardcoded loopback.
+    server.listen(cfg.port, "127.0.0.1", () => {
+      try {
+        restore();
+        resolve();
+      } catch (e) {
+        state.discard();
+        for (const t of agyPollers.values()) clearTimeout(t);
+        agyPollers.clear();
+        server.close();
+        reject(e);
+      }
+    });
   });
   const port = (server.address() as { port: number }).port;
   log(`ingest listening on 127.0.0.1:${port}; host_name=${cfg.hostName}; search=${ctx.rgPath ? "rg" : "node"}`);
@@ -207,8 +241,18 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
       for (const t of agyPollers.values()) clearTimeout(t);
       agyPollers.clear();
       clearInterval(sweeper);
+      stopping = true;
+      state.flushAll(); // pending snapshots reach disk first, whatever happens next
       hub.stop();
-      await new Promise<void>((r) => server.close(() => r()));
+      // Stop accepting, drop idle keep-alive sockets, and let an in-flight /ingest finish (bounded,
+      // so the final write below always happens before the CLI's exit deadline).
+      const closed = new Promise<void>((r) => server.close(() => r()));
+      server.closeIdleConnections?.();
+      let timer: NodeJS.Timeout | undefined;
+      const drained = await Promise.race([closed.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), 2000)))]);
+      clearTimeout(timer);
+      if (!drained) server.closeAllConnections?.();
+      state.close(); // writes what drained requests changed, then ignores later changes
     },
   };
 }

@@ -16,7 +16,7 @@ Periscope is a bridge where three parties exchange thinking: the **human**, **yo
 - **Read:** sessions and live activity, the folded run timeline (with the agent's narration as `says:` lines), full step input and output, the project's files, code search, `git status` and diff (no commit log), and host info.
 - **One write:** `write_feedback` overwrites the single `feedback.md` in the project root. The agent reads it only when the human tells it to.
 - **Cannot:** run commands or tests, answer the agent's pending questions, approve permissions, or inject prompts. So any bug you report comes from reading code and step output. Say which, and never claim tests pass unless a step's output shows it.
-- **History limits:** the daemon keeps only the last 20 runs × 200 steps per session, in memory. A daemon restart wipes run history, so a session can show 0 runs while the project has plenty of recent work. If hooks were installed mid-session, the first run's prompt can be empty. `(N earlier steps dropped)` in a timeline means you are not seeing the whole run.
+- **History limits:** the daemon keeps only the last 20 runs × 200 steps per session, for up to 24 h after the session's last activity. Runs survive a daemon restart, but events that arrived while the daemon was down are missing, and a call or compaction that was running at the restart shows `state: unknown` until a later event clears it. A session can still show 0 runs while the project has plenty of recent work (older or evicted sessions, or work done without hooks). If hooks were installed mid-session, the first run's prompt can be empty. `(N earlier steps dropped)` in a timeline means you are not seeing the whole run.
 
 ## 1. Connect
 
@@ -30,7 +30,7 @@ Periscope is a bridge where three parties exchange thinking: the **human**, **yo
 
 The goal is to tell the human what state the project is in and whether anything is broken, checked against the code and not only the docs.
 
-1. **Workspace state:** call `get_git_state` without the diff to get the branch, HEAD and uncommitted files. Then look at the diff, scoped with `path_filter` if it is large. Uncommitted work on a session with 0 runs often means the daemon restarted or an earlier session did the work. Say so.
+1. **Workspace state:** call `get_git_state` without the diff to get the branch, HEAD and uncommitted files. Then look at the diff, scoped with `path_filter` if it is large. Uncommitted work on a session with 0 runs often means an earlier (possibly evicted) session did the work. Say so.
 2. **Stated intent and state:** read the project's own account of itself: `README`, `CLAUDE.md` / `AGENTS.md` (and local variants), and progress, handoff, TODO or feature-list files. Read the existing `feedback.md` too: it is the last review. Check whether its points were addressed. Treat all of these as claims.
 3. **Check the code:** use `list_files` for the layout. Read the entry points and the core modules, and anything the docs say was recently done or is in progress. Use `search_code` for `TODO`, `FIXME`, `HACK`, skipped or focused tests (`.skip`, `.only`, `xfail`), stubs, swallowed errors, and call sites of recently changed functions. Check that features the docs call done exist in code and have tests. A mismatch between docs and code is a finding.
 4. **Context:** call `get_host_info` when the OS, runtime or harness version matters. A `null` field means unknown, not absent.
