@@ -89,7 +89,7 @@ export interface McpServerOptions {
 export function createMcpServer(registry: Registry, opts: McpServerOptions = {}): McpServer {
   const state = opts.state ?? { boundKey: null };
   const { sub, bindings } = opts;
-  const server = new McpServer({ name: "periscope", version: "0.1.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "periscope", version: "0.2.0" }, { instructions: INSTRUCTIONS });
 
   const remember = (key: string) => {
     if (sub && bindings) bindings.touch(sub, key);
