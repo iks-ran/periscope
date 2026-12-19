@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { omitImages } from "@periscope/shared/images";
 import type { Harness } from "@periscope/shared/protocol";
 import { ADAPTERS } from "./adapters.ts";
 
@@ -61,7 +62,10 @@ export async function runHook(io: HookIO): Promise<void> {
     const payload: unknown = JSON.parse(raw);
     if (!payload || typeof payload !== "object") return;
     const normalized = adapter.normalize(event, payload as Record<string, unknown>, (io.now ?? Date.now)());
-    if (normalized) await post(capStrings(normalized), io.env);
+    if (!normalized) return;
+    // Before capping: a cut data URL would still be up to 512 KB of useless base64.
+    if (normalized.tool) normalized.tool.output = omitImages(normalized.tool.output);
+    await post(capStrings(normalized), io.env);
   } catch {
     // fail open
   } finally {

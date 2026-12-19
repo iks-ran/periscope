@@ -1,13 +1,20 @@
 /**
  * Session snapshots on disk, so a daemon restart (deploy, reboot) keeps recorded runs.
  *
- * Layout, schema version 1, under ~/.periscope/state (dirs 0700, files 0600):
+ * Layout, schema version 2, under ~/.periscope/state (dirs 0700, files 0600):
  *
- *   <session dir>/session.json          metadata + live state (small; rewritten on most changes)
- *   <session dir>/run-<run_id>.json     one per run; only runs that changed are rewritten
+ *   <session dir>/session.json         metadata + live state (small; rewritten on most changes)
+ *   <session dir>/run-r3.json          one per run: prompt, final response, step range
+ *   <session dir>/run-r3.2.json        one per page of 200 steps (pages.ts); a full page is
+ *                                      rewritten only when the storage limits trim it
  *
  * <session dir> is the session id when it is a plain token, else "h." + sha256(id).
- * Each file carries `version: 1`; files of any other version are skipped and left alone.
+ * Each file carries its `version`. Version 1 (a run and its last 200 steps in one run-r3.json)
+ * is still read; such a session is rewritten as version 2, run by run, once it changes, so one
+ * that never changes stays readable by older releases. Because versions are checked per file, a
+ * session caught between the two loads normally. Any other version is skipped and left alone.
+ * Pages are written before their run, and runs before session.json: a reader can see newer
+ * steps than the run file lists, never a run that lists steps missing on disk.
  * The local audit CLI (local-audit.ts) reads these files directly through readSnapshots(), so
  * change the format only with a new version.
  *
@@ -24,28 +31,29 @@ import path from "node:path";
 import { z } from "zod";
 import { Harness, SessionStatus } from "@periscope/shared/protocol";
 import { redactAndTruncate, redactSecrets } from "@periscope/shared/redact";
+import { pageId, pageOf, parseRunRef, RUN_ID, stepRange, STEPS_PER_PAGE } from "./pages.ts";
 import { PathSandbox } from "./sandbox.ts";
-import { type InFlight, LIMITS, type Narration, narrationKey, redactValue, type Run, type SessionRecord, type SessionStore, type Step, type SubagentInfo } from "./session-store.ts";
+import { type InFlight, lastHumanPrompt, LIMITS, type Narration, narrationKey, pageSteps, promptPreview, recordBytes, redactValue, type Run, type SessionRecord, type SessionStore, type Step, type SubagentInfo } from "./session-store.ts";
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 export const SESSION_FILE = "session.json";
 export const DEFAULT_FLUSH_MS = 1500;
-/** Refuse to parse anything bigger (a full run is far below this). */
+/** Refuse to parse anything bigger (a full page is far below this). */
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
 const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const DIR_NAME = /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,127}|h\.[0-9a-f]{64})$/;
-const RUN_ID = /^r[0-9]{1,12}$/;
 
 /** Directory name for a session id; never contains a path separator or dot-segment. */
 export function sessionDirName(session_id: string): string {
   return PLAIN_ID.test(session_id) ? session_id : `h.${crypto.createHash("sha256").update(session_id).digest("hex")}`;
 }
 
-export const runFileName = (run_id: string) => `run-${run_id}.json`;
+/** File of a run ("r3") or of one of its pages ("r3.2"). */
+export const runFileName = (id: string) => `run-${id}.json`;
 
 // ---------------------------------------------------------------------------
-// Schema v1
+// Schema
 // ---------------------------------------------------------------------------
 
 const Num = z.number().finite();
@@ -65,21 +73,30 @@ const StepS = z.object({
   step_index: z.number().int().nonnegative().optional(),
   line: z.string(),
   narration: NarrationS.optional(),
+  details_dropped: z.boolean().optional(),
 });
 
-const RunS = z.object({
+/** One page's worth of steps with consecutive ids. */
+const StepsS = z
+  .array(StepS)
+  .max(STEPS_PER_PAGE)
+  .refine((a) => a.every((s, i) => s.step_id === a[0]!.step_id + i), "step ids are not consecutive");
+
+const RunHeadS = z.object({
   run_id: z.string().regex(RUN_ID),
   prompt: z.string(),
   started_at: Num,
   ended_at: Num.optional(),
-  steps: z.array(StepS).max(LIMITS.stepsPerRun),
   dropped_steps: z.number().int().nonnegative(),
+  last_step: z.number().int().nonnegative(),
   origin: z.enum(["subagent_report", "question_reply"]).optional(),
   final_response: z.string().optional(),
 });
 
-const RunFileS = z.object({ version: z.literal(STATE_VERSION), session_id: z.string(), run: RunS });
-type RunData = z.infer<typeof RunS>;
+const RunFileS = z.object({ version: z.literal(STATE_VERSION), session_id: z.string(), run: RunHeadS });
+const PageFileS = z.object({ version: z.literal(STATE_VERSION), session_id: z.string(), run_id: z.string(), page: z.number().int().positive(), steps: StepsS });
+const RunFileV1S = z.object({ version: z.literal(1), session_id: z.string(), run: RunHeadS.omit({ last_step: true }).extend({ steps: StepsS }) });
+type RunData = z.infer<typeof RunHeadS> & { steps: z.infer<typeof StepsS> };
 
 const InFlightS = z.object({
   key: z.string().min(1).max(512),
@@ -109,7 +126,7 @@ const SubagentS = z.object({
 });
 
 const SessionFileS = z.object({
-  version: z.literal(STATE_VERSION),
+  version: z.union([z.literal(1), z.literal(STATE_VERSION)]),
   session_id: z.string().min(1).max(256),
   harness: Harness,
   cwd: z.string().min(1).max(4096),
@@ -120,6 +137,9 @@ const SessionFileS = z.object({
   created_at: Num,
   last_activity_at: Num,
   run_ids: z.array(z.string().regex(RUN_ID)).max(LIMITS.runsPerSession),
+  /** For `periscope sessions`, which reads no run files. Absent in version 1. */
+  run_count: z.number().int().nonnegative().optional(),
+  last_prompt_preview: z.string().max(1024).optional(),
   in_flight: z.array(InFlightS).max(LIMITS.inFlightPerSession),
   done_ids: z.array(z.string().max(512)).max(LIMITS.doneIdsPerSession),
   compacting: z.object({ trigger: z.string().optional(), instructions: z.string().optional(), since: Num, state: z.literal("unknown").optional() }).optional(),
@@ -153,6 +173,8 @@ export function sessionFile(rec: SessionRecord, now: number): SessionFile {
     created_at: rec.created_at,
     last_activity_at: rec.last_activity_at,
     run_ids: rec.runs.map((r) => r.run_id),
+    run_count: rec.runs.length,
+    last_prompt_preview: promptPreview(lastHumanPrompt(rec)),
     in_flight: [...rec.in_flight.values()],
     done_ids: rec.done_ids,
     ...(rec.compacting ? { compacting: rec.compacting } : {}),
@@ -228,6 +250,7 @@ export function restoreSession(doc: SessionFile, runs: RunData[], mode: RestoreM
   for (const [k, n] of doc.narrations) narrations.set(k, restoreNarration(n));
   while (narrations.size > LIMITS.doneIdsPerSession) narrations.delete(narrations.keys().next().value!);
   return {
+    bytes: recordBytes(restoredRuns),
     session_id: doc.session_id,
     harness: doc.harness,
     cwd: sandbox.root,
@@ -316,25 +339,74 @@ const versionOf = (v: unknown): unknown => (v && typeof v === "object" ? (v as {
 function readSessionDoc(dir: string): { doc: SessionFile } | { version: unknown } {
   const raw = readJson(path.join(dir, SESSION_FILE));
   const version = versionOf(raw);
-  if (version !== STATE_VERSION) return { version };
+  if (version !== STATE_VERSION && version !== 1) return { version };
   const parsed = SessionFileS.safeParse(raw);
   if (!parsed.success) throw new Error("invalid session file");
   return { doc: parsed.data };
 }
 
-/** The runs a session file lists, validated; an unreadable run is reported and skipped. */
-function readRuns(dir: string, doc: SessionFile, skip: (run_id: string) => void): RunData[] {
+/** A run file of either version. Version 1 comes with its steps; version 2 has them in pages. */
+function readRunFile(dir: string, session_id: string, run_id: string): { run: RunData; v1: boolean } {
+  const raw = readJson(path.join(dir, runFileName(run_id)));
+  const v1 = versionOf(raw) === 1;
+  let f: { session_id: string; run: RunData };
+  if (v1) {
+    const old = RunFileV1S.parse(raw);
+    f = { ...old, run: { ...old.run, last_step: old.run.steps[old.run.steps.length - 1]?.step_id ?? old.run.dropped_steps } };
+  } else {
+    const head = RunFileS.parse(raw);
+    f = { ...head, run: { ...head.run, steps: [] } };
+  }
+  if (f.session_id !== session_id || f.run.run_id !== run_id) throw new Error("file does not match its name");
+  return { run: f.run, v1 };
+}
+
+function readPage(dir: string, session_id: string, run_id: string, page: number): RunData["steps"] {
+  const f = PageFileS.parse(readJson(path.join(dir, runFileName(pageId(run_id, page)))));
+  if (f.session_id !== session_id || f.run_id !== run_id || f.page !== page || f.steps.some((s) => pageOf(s.step_id) !== page)) throw new Error("file does not match its name");
+  return f.steps;
+}
+
+/**
+ * Load the pages holding steps `from` to `to` (as far as they were kept) into a version 2 run.
+ * The newest page may hold steps written after the run file: they count.
+ */
+function loadPages(dir: string, session_id: string, run: RunData, from: number, to: number, skip: (page_id: string) => void): void {
+  if (run.last_step <= run.dropped_steps) return;
+  for (let p = pageOf(Math.max(from, run.dropped_steps + 1)); p <= pageOf(Math.min(to, run.last_step)); p++) {
+    try {
+      run.steps.push(...readPage(dir, session_id, run.run_id, p));
+    } catch {
+      skip(pageId(run.run_id, p));
+    }
+  }
+  run.last_step = Math.max(run.last_step, run.steps[run.steps.length - 1]?.step_id ?? 0);
+}
+
+/** The store needs steps without gaps: after an unreadable page, keep only what follows it. */
+function closeGaps(run: RunData): void {
+  let i = run.steps.length;
+  while (i > 0 && run.steps[i - 1]!.step_id === run.last_step - (run.steps.length - i)) i--;
+  run.steps = run.steps.slice(i);
+  run.dropped_steps = run.last_step - run.steps.length;
+}
+
+/** Every run a session file lists, with all its steps; unreadable runs and pages are reported and skipped. */
+function readRuns(dir: string, doc: SessionFile, skip: (id: string) => void): { runs: RunData[]; v1: Set<string> } {
   const runs: RunData[] = [];
+  const v1 = new Set<string>();
   for (const id of doc.run_ids) {
     try {
-      const f = RunFileS.parse(readJson(path.join(dir, runFileName(id))));
-      if (f.session_id === doc.session_id && f.run.run_id === id) runs.push(f.run);
-      else skip(id);
+      const r = readRunFile(dir, doc.session_id, id);
+      if (r.v1) v1.add(id);
+      else loadPages(dir, doc.session_id, r.run, 1, r.run.last_step, skip);
+      closeGaps(r.run);
+      runs.push(r.run);
     } catch {
       skip(id);
     }
   }
-  return runs;
+  return { runs, v1 };
 }
 
 // ---------------------------------------------------------------------------
@@ -355,8 +427,10 @@ export class SessionPersistence {
   private readonly store: SessionStore;
   private readonly flushMs: number;
   private readonly log: (m: string) => void;
-  /** session id -> runs changed since the last write (the session file is always rewritten). */
+  /** session id -> runs and pages changed since the last write (the session file is always rewritten). */
   private readonly pending = new Map<string, Set<string>>();
+  /** session id -> runs whose file on disk is still version 1. */
+  private readonly v1Runs = new Map<string, Set<string>>();
   private timer: NodeJS.Timeout | undefined;
   private closed = false;
   private lastErrorLog = 0;
@@ -372,11 +446,12 @@ export class SessionPersistence {
     return path.join(this.dir, sessionDirName(session_id));
   }
 
-  markDirty(session_id: string, run_ids: string[], urgent: boolean): void {
+  /** `parts`: changed runs ("r3") and pages ("r3.2"). */
+  markDirty(session_id: string, parts: string[], urgent: boolean): void {
     if (this.closed) return;
     let p = this.pending.get(session_id);
     if (!p) this.pending.set(session_id, (p = new Set()));
-    for (const r of run_ids) p.add(r);
+    for (const id of parts) p.add(id);
     if (urgent) this.flush(session_id);
     else if (!this.timer) {
       // A throttle, not a debounce: steady activity still reaches disk every flushMs.
@@ -392,6 +467,7 @@ export class SessionPersistence {
   remove(session_id: string): void {
     if (this.closed) return;
     this.pending.delete(session_id);
+    this.v1Runs.delete(session_id);
     try {
       this.removeDir(session_id);
     } catch (e) {
@@ -406,15 +482,15 @@ export class SessionPersistence {
   }
 
   flush(session_id: string): void {
-    const runs = this.pending.get(session_id);
-    if (!runs) return;
+    const parts = this.pending.get(session_id);
+    if (!parts) return;
     this.pending.delete(session_id);
     try {
-      this.write(session_id, runs);
+      this.write(session_id, parts);
     } catch (e) {
       // Keep the marks: the next scheduled flush (or shutdown) retries.
       const p = this.pending.get(session_id) ?? new Set();
-      for (const r of runs) p.add(r);
+      for (const id of parts) p.add(id);
       this.pending.set(session_id, p);
       this.error(session_id, e);
     }
@@ -442,19 +518,31 @@ export class SessionPersistence {
     this.closed = true;
   }
 
-  private write(session_id: string, runIds: Set<string>): void {
+  private write(session_id: string, parts: Set<string>): void {
     const rec = this.store.get(session_id);
     if (!rec) return this.removeDir(session_id);
     const dir = this.sessionDir(session_id);
     ensurePrivateDir(this.dir);
     ensurePrivateDir(dir);
-    // Runs first, then the session file that lists them, then files of runs the ring buffer dropped.
-    for (const id of runIds) {
-      const run = rec.runs.find((r) => r.run_id === id);
-      if (run) writeAtomic(path.join(dir, runFileName(id)), JSON.stringify({ version: STATE_VERSION, session_id, run }));
+    const v1 = this.v1Runs.get(session_id);
+    const changed = new Set([...parts].map((id) => parseRunRef(id)?.run_id));
+    const keep = new Set<string>();
+    const heads: Run[] = [];
+    // Order matters (see the top of this file): pages, runs, session file, then deletions.
+    for (const run of rec.runs) {
+      const all = v1?.has(run.run_id) && changed.has(run.run_id); // first change of a version 1 run: rewrite it whole
+      if (run.last_step > run.dropped_steps)
+        for (let page = pageOf(run.dropped_steps + 1); page <= pageOf(run.last_step); page++) {
+          const id = pageId(run.run_id, page);
+          keep.add(runFileName(id));
+          if (all || parts.has(id)) writeAtomic(path.join(dir, runFileName(id)), JSON.stringify({ version: STATE_VERSION, session_id, run_id: run.run_id, page, steps: pageSteps(run, page) }));
+        }
+      keep.add(runFileName(run.run_id));
+      if (all || parts.has(run.run_id)) heads.push(run);
     }
+    for (const { steps: _steps, trimmed_to: _trimmed, ...run } of heads) writeAtomic(path.join(dir, runFileName(run.run_id)), JSON.stringify({ version: STATE_VERSION, session_id, run }));
     writeAtomic(path.join(dir, SESSION_FILE), JSON.stringify(sessionFile(rec, Date.now())));
-    const keep = new Set(rec.runs.map((r) => runFileName(r.run_id)));
+    for (const run of heads) v1?.delete(run.run_id);
     for (const f of fs.readdirSync(dir)) {
       if ((f.startsWith("run-") && !keep.has(f)) || (f.startsWith(".") && f.endsWith(".tmp"))) fs.rmSync(path.join(dir, f), { force: true });
     }
@@ -517,8 +605,10 @@ export class SessionPersistence {
       fs.rmSync(dir, { recursive: true, force: true });
       return undefined;
     }
-    const runs = readRuns(dir, doc, (id) => this.log(`state: ${name.slice(0, 8)}: run ${id} unreadable, skipped`));
-    return restoreSession(doc, runs); // throws if cwd is gone (kept on disk for a later start)
+    const { runs, v1 } = readRuns(dir, doc, (id) => this.log(`state: ${name.slice(0, 8)}: run ${id} unreadable, skipped`));
+    const rec = restoreSession(doc, runs); // throws if cwd is gone (kept on disk for a later start)
+    if (v1.size) this.v1Runs.set(doc.session_id, v1);
+    return rec;
   }
 }
 
@@ -564,12 +654,55 @@ export function readSnapshots(stateDir: string, now: number = Date.now()): { ent
   return { entries, skipped };
 }
 
+/** A snapshot's metadata and live state as a record WITHOUT runs. Throws if the session's cwd is gone. */
+export function readSnapshotMeta(entry: SnapshotEntry): SessionRecord {
+  return restoreSession(entry.doc, [], "snapshot");
+}
+
+/** Preview of the last prompt a human typed; version 1 files don't store it, so look it up. */
+export function snapshotPromptPreview(entry: SnapshotEntry): string {
+  const { doc, dir } = entry;
+  if (doc.last_prompt_preview !== undefined) return promptPreview(redactSecrets(doc.last_prompt_preview));
+  for (const id of [...doc.run_ids].reverse()) {
+    try {
+      const { run } = readRunFile(dir, doc.session_id, id);
+      if (!run.origin) return promptPreview(redactSecrets(run.prompt));
+    } catch {
+      // unreadable: try the one before
+    }
+  }
+  return "";
+}
+
+/** What to load of a run: the latest steps (default), one page, or the page holding one step. */
+export interface SnapshotWant {
+  run_id?: string;
+  page?: number;
+  step_id?: number;
+}
+
 /**
- * Read one snapshot's runs and build its record: every text field redacted again, live state
- * kept as the daemon wrote it ("snapshot" mode). Throws if the session's cwd is gone.
+ * Read one run of a snapshot, and only the page files needed: every text field redacted again,
+ * live state kept as the daemon wrote it ("snapshot" mode). Without `run_id`: the newest
+ * readable run. The record's other runs are empty stand-ins that only carry their ids.
  */
-export function readSnapshot(entry: SnapshotEntry): { record: SessionRecord; saved_at: number; unreadable_runs: string[] } {
-  const unreadable_runs: string[] = [];
-  const runs = readRuns(entry.dir, entry.doc, (id) => unreadable_runs.push(id));
-  return { record: restoreSession(entry.doc, runs, "snapshot"), saved_at: entry.doc.saved_at, unreadable_runs };
+export function readSnapshot(entry: SnapshotEntry, want: SnapshotWant = {}): { record: SessionRecord; saved_at: number; unreadable: string[] } {
+  const { dir, doc } = entry;
+  const unreadable: string[] = [];
+  let found: RunData | undefined;
+  for (const id of want.run_id !== undefined ? doc.run_ids.filter((r) => r === want.run_id) : [...doc.run_ids].reverse()) {
+    try {
+      const { run, v1 } = readRunFile(dir, doc.session_id, id);
+      const { from, to } = want.step_id !== undefined ? { from: want.step_id, to: want.step_id } : stepRange(run.last_step, want.page);
+      if (!v1) loadPages(dir, doc.session_id, run, from, to, (p) => unreadable.push(p));
+      found = run;
+      break;
+    } catch {
+      unreadable.push(id);
+    }
+  }
+  const runs = doc.run_ids
+    .filter((id) => !unreadable.includes(id))
+    .map((id): RunData => (id === found?.run_id ? found : { run_id: id, prompt: "", started_at: 0, dropped_steps: 0, last_step: 0, steps: [] }));
+  return { record: restoreSession(doc, runs, "snapshot"), saved_at: doc.saved_at, unreadable };
 }

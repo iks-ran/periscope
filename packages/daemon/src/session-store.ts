@@ -1,19 +1,31 @@
 /**
- * In-memory session/run/step store with ring buffers (snapshotted to disk by persist.ts).
+ * In-memory session/run/step store, bounded by bytes (snapshotted to disk by persist.ts).
+ *
+ * Over a storage limit (per session, then all sessions together) the oldest data goes first:
+ *   1. inputs/outputs over 1 KB, a page at a time; timeline lines, narration and status stay;
+ *   2. whole oldest runs, then the oldest pages of the run that is left.
+ * The newest page of each session's newest run is never touched, so the limits are soft for it.
  *
  * Everything is redacted BEFORE storage (redact-then-truncate), so nothing that
  * leaves the daemon can carry a raw secret, whichever tool returns it.
  */
 import crypto from "node:crypto";
 import path from "node:path";
+import { omitImages } from "@periscope/shared/images";
 import type { HookEvent, SessionActivity, SessionStatus, SessionSummary } from "@periscope/shared/protocol";
 import { redactAndTruncate, redactSecrets } from "@periscope/shared/redact";
 import { clip, foldCall, foldStep } from "./fold.ts";
+import { pageId, pageOf, STEPS_PER_PAGE } from "./pages.ts";
 import { PathSandbox } from "./sandbox.ts";
 
 export const LIMITS = {
-  runsPerSession: 20,
-  stepsPerRun: 200,
+  runsPerSession: 200,
+  /** Stored text per session; above a full page of maximum-size steps (~27 MB). */
+  sessionBytes: 32 * 1024 * 1024,
+  /** Stored text of all sessions together; the least recently active ones are trimmed first. */
+  totalBytes: 128 * 1024 * 1024,
+  /** Inputs/outputs up to this size survive when a page's details are dropped. */
+  keepDetailBytes: 1024,
   subagentsPerSession: 50,
   inFlightPerSession: 50,
   /** Recently finished tool ids, to ignore a late (out-of-order) start for them. */
@@ -49,6 +61,8 @@ export interface Step {
   line: string;
   /** Assistant text written just before this call (Claude Code transcript; redacted, capped). */
   narration?: Narration;
+  /** A large input and/or output was dropped (replaced by a note) to stay within the storage limits. */
+  details_dropped?: boolean;
 }
 
 export interface Narration {
@@ -116,9 +130,14 @@ export interface Run {
   prompt: string;
   started_at: number;
   ended_at?: number;
+  /** Steps dropped_steps + 1 to last_step, in order (a local snapshot view may load only some). */
   steps: Step[];
-  /** Steps evicted from this run by the ring buffer. */
+  /** The run's first N steps, dropped whole (storage limits). */
   dropped_steps: number;
+  /** Id of the newest step, 0 without any; ids count from 1 across all pages. */
+  last_step: number;
+  /** In memory only: details up to this step were already checked by the storage limits. */
+  trimmed_to?: number;
   /**
    * subagent_report: prompt injected by the harness for a subagent/background-task report.
    * question_reply: the human's answer to an async question, wrapped by the harness.
@@ -150,20 +169,25 @@ export interface SessionRecord {
   subagents: Map<string, SubagentInfo>;
   /** Narration recovered per use_id (bounded), kept until the call's step exists. */
   narrations: Map<string, Narration>;
+  /** Approximate size of the runs (recordBytes), kept up to date by the store. */
+  bytes: number;
 }
 
 export type StoreChange = { type: "upsert"; session: SessionSummary } | { type: "remove"; session_id: string };
 
 export interface StoreOptions {
   hostName: string;
+  /** Storage limits (tests); default LIMITS. */
+  limits?: { sessionBytes: number; totalBytes: number };
   /** Resolve the git branch for a cwd (async, best effort). */
   getBranch?: (cwd: string) => Promise<string>;
   onChange?: (change: StoreChange) => void;
   /**
-   * Something to persist changed: session metadata/live state, plus the listed runs.
+   * Something to persist changed: session metadata/live state, plus the listed
+   * runs ("r3": prompt, final response, step range) and pages of their steps ("r3.2").
    * `urgent` (Stop, session end) asks for an immediate write instead of a throttled one.
    */
-  onDirty?: (session_id: string, run_ids: string[], urgent: boolean) => void;
+  onDirty?: (session_id: string, parts: string[], urgent: boolean) => void;
 }
 
 /** Deep-redact every string in a JSON-ish value and cap its size. */
@@ -192,10 +216,17 @@ export function decodeJsonString(v: unknown): unknown {
   }
 }
 
+const isTextBlock = (v: unknown): v is { type: "text"; text: string } => {
+  const o = obj(v);
+  return o.type === "text" && typeof o.text === "string" && Object.keys(o).length === 2;
+};
+
 /** Text form of a tool response (Claude Bash returns {stdout, stderr}; others vary). */
-export function outputToText(v: unknown): string {
-  if (v === undefined || v === null) return "";
-  if (typeof v === "string") return v;
+export function outputToText(raw: unknown): string {
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw === "string") return raw;
+  const v = omitImages(raw); // the hook already did; this covers older hooks and other callers
+  if (isTextBlock(v)) return v.text; // a lone image result (Claude Code's Read)
   if (typeof v === "object" && !Array.isArray(v)) {
     const o = v as Record<string, unknown>;
     if (typeof o.stdout === "string" || typeof o.stderr === "string") {
@@ -248,7 +279,7 @@ export class SessionStore {
       harness: s.harness,
       status: s.status,
       pairing_token: s.pairing_token,
-      last_prompt_preview: lastHumanPrompt(s).replace(/\s+/g, " ").slice(0, 160),
+      last_prompt_preview: promptPreview(lastHumanPrompt(s)),
       run_count: s.runs.length,
       last_activity_at: s.last_activity_at,
       ...(activityOf(s) ? { activity: activityOf(s) } : {}),
@@ -259,11 +290,32 @@ export class SessionStore {
     this.opts.onChange?.({ type: "upsert", session: this.summary(s) });
   }
 
-  private dirty(rec: SessionRecord, runs: (Run | undefined)[] = [], urgent = false): void {
+  /** `parts`: what changed besides the session itself: runs ("r3") and their pages ("r3.2"). */
+  private dirty(rec: SessionRecord, parts: Iterable<string> = [], urgent = false): void {
     if (!this.opts.onDirty || this.sessions.get(rec.session_id) !== rec) return;
-    const ids = new Set<string>();
-    for (const r of runs) if (r) ids.add(r.run_id);
-    this.opts.onDirty(rec.session_id, [...ids], urgent);
+    this.opts.onDirty(rec.session_id, [...new Set(parts)], urgent);
+  }
+
+  /** Run a change to a run or step and account for its new size. */
+  private resize(rec: SessionRecord, size: () => number, change: () => void): void {
+    const before = size();
+    change();
+    rec.bytes += size() - before;
+  }
+
+  /** Apply the storage limits after `rec` grew. Returns the parts of `rec` that changed. */
+  private enforceLimits(rec: SessionRecord): string[] {
+    const { sessionBytes, totalBytes } = this.opts.limits ?? LIMITS;
+    const own = trim([rec], sessionBytes).get(rec) ?? [];
+    const oldestFirst = this.all().sort((a, b) => a.last_activity_at - b.last_activity_at);
+    for (const [r, parts] of trim(oldestFirst, totalBytes)) {
+      if (r === rec) own.push(...parts);
+      else {
+        this.emit(r); // run_count may have changed
+        this.dirty(r, parts);
+      }
+    }
+    return own;
   }
 
   /**
@@ -274,6 +326,8 @@ export class SessionStore {
     if (this.sessions.has(rec.session_id)) return false;
     rec.pairing_token = pairingToken(this.opts.hostName, rec.project, rec.session_id);
     this.sessions.set(rec.session_id, rec);
+    const parts = this.enforceLimits(rec);
+    if (parts.length) this.dirty(rec, parts);
     this.refreshBranch(rec);
     return true;
   }
@@ -302,6 +356,7 @@ export class SessionStore {
       done_ids: [],
       narrations: new Map(),
       subagents: new Map(),
+      bytes: 0,
     };
     this.sessions.set(ev.session_id, rec);
     this.refreshBranch(rec);
@@ -329,9 +384,11 @@ export class SessionStore {
       started_at: ts,
       steps: [],
       dropped_steps: 0,
+      last_step: 0,
     };
     rec.runs.push(run);
-    if (rec.runs.length > LIMITS.runsPerSession) rec.runs.splice(0, rec.runs.length - LIMITS.runsPerSession);
+    rec.bytes += runBytes(run);
+    while (rec.runs.length > LIMITS.runsPerSession) dropOldest(rec);
     return run;
   }
 
@@ -362,7 +419,7 @@ export class SessionStore {
         const prompt = redactAndTruncate(ev.prompt ?? "", LIMITS.promptBytes).text;
         // agy reports the prompt on every invocation: same prompt + open run => same run.
         if (last && last.ended_at === undefined && (last.prompt === prompt || (last.prompt === "" && last.steps.length === 0))) {
-          last.prompt = prompt;
+          this.resize(rec, () => headerBytes(last), () => (last.prompt = prompt));
           out.run = last;
         } else {
           if (last && last.ended_at === undefined) last.ended_at = ev.ts; // superseded (e.g. interrupted)
@@ -413,7 +470,7 @@ export class SessionStore {
         }
         const out_ = redactAndTruncate(outputToText(ev.tool.output), LIMITS.fieldBytes);
         const step: Step = {
-          step_id: (run.steps[run.steps.length - 1]?.step_id ?? run.dropped_steps) + 1,
+          step_id: run.last_step + 1,
           tool: ev.tool.name,
           use_id: ev.tool.use_id,
           input: redactValue(decodeJsonString(ev.tool.input), LIMITS.fieldBytes),
@@ -428,7 +485,7 @@ export class SessionStore {
         step.line = redactSecrets(foldStep(step, rec.cwd));
         const nk = narrationKey(step);
         if (nk) step.narration = rec.narrations.get(nk);
-        pushStep(run, step);
+        pushStep(rec, run, step);
         rec.status = "working";
         out = { session: rec, run, step };
         break;
@@ -469,7 +526,7 @@ export class SessionStore {
         const summary = c.summary ? redactAndTruncate(c.summary, LIMITS.fieldBytes) : undefined;
         const trigger = c.trigger != null ? meta(c.trigger, 64) : started?.trigger;
         const step: Step = {
-          step_id: (run.steps[run.steps.length - 1]?.step_id ?? run.dropped_steps) + 1,
+          step_id: run.last_step + 1,
           tool: "Compact",
           input: { trigger: trigger ?? null, instructions: started?.instructions ?? null, started_at: started?.since ?? null },
           output: summary?.text ?? "",
@@ -480,7 +537,7 @@ export class SessionStore {
         };
         const size = c.summary ? `summary ${(Buffer.byteLength(c.summary) / 1024).toFixed(1)} KB` : "no summary from harness";
         step.line = `#${step.step_id} Compact  [${trigger ?? "?"}]${started?.instructions ? ` "${clip(started.instructions, 60)}"` : ""} -> ${size}`;
-        pushStep(run, step);
+        pushStep(rec, run, step);
         out = { session: rec, run, step };
         break;
       }
@@ -504,7 +561,8 @@ export class SessionStore {
         const run = rec.runs[rec.runs.length - 1];
         if (run) {
           if (run.ended_at === undefined) run.ended_at = ev.ts;
-          if (ev.final_response) run.final_response = redactAndTruncate(ev.final_response, LIMITS.finalResponseBytes).text;
+          const final = ev.final_response;
+          if (final) this.resize(rec, () => headerBytes(run), () => (run.final_response = redactAndTruncate(final, LIMITS.finalResponseBytes).text));
           out.run = run;
         }
         this.endInFlight(rec, true); // a Stop doesn't answer an async question
@@ -520,9 +578,12 @@ export class SessionStore {
         break;
       }
     }
-    this.emit(rec);
     // Superset of the runs this event can touch: the one open before it and the newest now.
-    this.dirty(rec, [lastBefore, rec.runs[rec.runs.length - 1]], ev.kind === "stop" || ev.kind === "session_end");
+    const parts = this.enforceLimits(rec);
+    for (const r of [lastBefore, rec.runs[rec.runs.length - 1]]) if (r) parts.push(r.run_id);
+    if (out.run && out.step) parts.push(stepPage(out.run, out.step));
+    this.emit(rec);
+    this.dirty(rec, parts, ev.kind === "stop" || ev.kind === "session_end");
     return out;
   }
 
@@ -630,11 +691,14 @@ export class SessionStore {
     const run = rec?.runs.find((r) => r.run_id === run_id);
     const step = run?.steps.find((s) => s.step_id === step_id);
     if (!rec || !step) return;
+    if (step.details_dropped) return; // too late: this page was trimmed (its input may be a note now)
     const o = redactAndTruncate(output, LIMITS.fieldBytes);
-    step.output = o.text;
-    step.output_truncated = o.truncated;
-    step.line = redactSecrets(foldStep(step, rec.cwd));
-    this.dirty(rec, [run]);
+    this.resize(rec, () => stepBytes(step), () => {
+      step.output = o.text;
+      step.output_truncated = o.truncated;
+      step.line = redactSecrets(foldStep(step, rec.cwd));
+    });
+    this.dirty(rec, [...this.enforceLimits(rec), stepPage(run!, step)]);
   }
 
   /** Late exit status from transcript enrichment (Codex shell calls). */
@@ -643,10 +707,12 @@ export class SessionStore {
     const run = rec?.runs.find((r) => r.run_id === run_id);
     const step = run?.steps.find((s) => s.step_id === step_id);
     if (!rec || !step) return;
-    step.exit_code = exit_code;
-    if (failed) step.is_error = true;
-    step.line = redactSecrets(foldStep(step, rec.cwd));
-    this.dirty(rec, [run]);
+    this.resize(rec, () => stepBytes(step), () => {
+      step.exit_code = exit_code;
+      if (failed) step.is_error = true;
+      if (!step.details_dropped) step.line = redactSecrets(foldStep(step, rec.cwd)); // else its input is gone
+    });
+    this.dirty(rec, [stepPage(run!, step)]);
   }
 
   /**
@@ -664,15 +730,15 @@ export class SessionStore {
     while (rec.narrations.size > LIMITS.doneIdsPerSession) rec.narrations.delete(rec.narrations.keys().next().value!);
     const entry = rec.in_flight.get(use_id);
     if (entry) entry.narration = n;
-    const touched: Run[] = [];
+    const touched: string[] = [];
     for (let i = rec.runs.length - 1; i >= Math.max(0, rec.runs.length - 2); i--) {
       const step = rec.runs[i]!.steps.find((s) => narrationKey(s) === use_id);
       if (step && !step.narration) {
-        step.narration = n;
-        touched.push(rec.runs[i]!);
+        this.resize(rec, () => stepBytes(step), () => (step.narration = n));
+        touched.push(stepPage(rec.runs[i]!, step));
       }
     }
-    this.dirty(rec, touched);
+    this.dirty(rec, [...this.enforceLimits(rec), ...touched]);
   }
 
   /** True once narration for this call was recovered (skip a second transcript read). */
@@ -684,8 +750,8 @@ export class SessionStore {
     const rec = this.sessions.get(session_id);
     const run = rec?.runs.find((r) => r.run_id === run_id);
     if (!rec || !run || run.final_response) return;
-    run.final_response = redactAndTruncate(text, LIMITS.finalResponseBytes).text;
-    this.dirty(rec, [run]);
+    this.resize(rec, () => headerBytes(run), () => (run.final_response = redactAndTruncate(text, LIMITS.finalResponseBytes).text));
+    this.dirty(rec, [...this.enforceLimits(rec), run_id]);
   }
 
   /** Mark stale sessions ended; evict ended sessions after 24 h of inactivity. */
@@ -713,12 +779,95 @@ export function pairingToken(hostName: string, project: string, sessionId: strin
   return `${slug(hostName)}-${slug(project)}-${h}`;
 }
 
-function pushStep(run: Run, step: Step): void {
+function pushStep(rec: SessionRecord, run: Run, step: Step): void {
   run.steps.push(step);
-  if (run.steps.length > LIMITS.stepsPerRun) {
-    run.steps.shift();
-    run.dropped_steps++;
+  run.last_step = step.step_id;
+  rec.bytes += stepBytes(step);
+}
+
+const stepPage = (run: Run, step: Step) => pageId(run.run_id, pageOf(step.step_id));
+
+// ---------------------------------------------------------------------------
+// Storage limits
+// ---------------------------------------------------------------------------
+
+/** Ids, timestamps and object overhead, roughly. */
+const OVERHEAD = 200;
+/** Trim a bit below the limit, so a session that sits at it isn't trimmed on every event. */
+const TRIM_TO = 0.9;
+
+const textBytes = (v: unknown): number => (v === undefined ? 0 : Buffer.byteLength(typeof v === "string" ? v : (JSON.stringify(v) ?? "")));
+const stepBytes = (s: Step): number => OVERHEAD + textBytes(s.input) + textBytes(s.output) + textBytes(s.line) + textBytes(s.narration?.text);
+const headerBytes = (r: Run): number => OVERHEAD + textBytes(r.prompt) + textBytes(r.final_response);
+const runBytes = (r: Run): number => r.steps.reduce((n, s) => n + stepBytes(s), headerBytes(r));
+export const recordBytes = (runs: Run[]): number => runs.reduce((n, r) => n + runBytes(r), 0);
+
+/** Steps of one page that are still held. */
+export function pageSteps(run: Run, page: number): Step[] {
+  const start = (page - 1) * STEPS_PER_PAGE - run.dropped_steps;
+  return run.steps.slice(Math.max(0, start), Math.max(0, start + STEPS_PER_PAGE));
+}
+
+/** Get `recs` (trimmed in this order) under `limit` together. Returns the changed parts. */
+function trim(recs: SessionRecord[], limit: number): Map<SessionRecord, string[]> {
+  const changed = new Map<SessionRecord, string[]>();
+  let total = recs.reduce((n, r) => n + r.bytes, 0);
+  if (total <= limit) return changed;
+  for (const step of [dropOldestDetails, dropOldest])
+    for (const rec of recs)
+      while (total > limit * TRIM_TO) {
+        const before = rec.bytes;
+        const part = step(rec);
+        if (part === undefined) break;
+        total += rec.bytes - before;
+        changed.set(rec, [...(changed.get(rec) ?? []), part]);
+      }
+  return changed;
+}
+
+/** Drop large inputs/outputs from the oldest page that has any (never the newest page). */
+function dropOldestDetails(rec: SessionRecord): string | undefined {
+  const newest = rec.runs[rec.runs.length - 1];
+  for (const run of rec.runs) {
+    for (let from = Math.max(run.trimmed_to ?? 0, run.dropped_steps); from < run.last_step; from = run.trimmed_to) {
+      const page = pageOf(from + 1);
+      if (run === newest && page === pageOf(run.last_step)) break;
+      const before = rec.bytes;
+      for (const s of pageSteps(run, page)) rec.bytes -= dropDetails(s);
+      run.trimmed_to = Math.min(page * STEPS_PER_PAGE, run.last_step);
+      if (rec.bytes !== before) return pageId(run.run_id, page);
+    }
   }
+  return undefined;
+}
+
+/** Replace a step's large input/output by a note; returns the bytes freed. */
+function dropDetails(s: Step): number {
+  const before = stepBytes(s);
+  for (const k of ["input", "output"] as const) {
+    const n = textBytes(s[k]);
+    if (n <= LIMITS.keepDetailBytes) continue;
+    s[k] = `[${(n / 1024).toFixed(1)} KB ${k} dropped: storage limit reached]`;
+    s.details_dropped = true;
+  }
+  return before - stepBytes(s);
+}
+
+/** Drop the oldest run or, when only one is left, its oldest page (never the newest page). */
+function dropOldest(rec: SessionRecord): string | undefined {
+  const run = rec.runs[0];
+  if (!run) return undefined;
+  if (rec.runs.length > 1) {
+    rec.runs.shift();
+    rec.bytes -= runBytes(run);
+    return run.run_id;
+  }
+  const page = pageOf(run.dropped_steps + 1);
+  if (page >= pageOf(run.last_step)) return undefined;
+  const gone = run.steps.splice(0, pageSteps(run, page).length);
+  run.dropped_steps += gone.length;
+  for (const s of gone) rec.bytes -= stepBytes(s);
+  return run.run_id;
 }
 
 /** Latest prompt the human typed (subagent reports don't count). */
@@ -726,6 +875,8 @@ export function lastHumanPrompt(s: SessionRecord): string {
   for (let i = s.runs.length - 1; i >= 0; i--) if (!s.runs[i]!.origin) return s.runs[i]!.prompt;
   return "";
 }
+
+export const promptPreview = (prompt: string): string => prompt.replace(/\s+/g, " ").slice(0, 160);
 
 /** Headline activity for list_sessions: a pending question beats compaction beats a running tool. */
 export function activityOf(s: SessionRecord): SessionActivity | undefined {

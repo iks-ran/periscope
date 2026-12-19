@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { HookEvent } from "@periscope/shared/protocol";
-import { LIMITS, SessionStore, type StoreChange } from "../src/session-store.ts";
+import { LIMITS, recordBytes, SessionStore, type StoreChange } from "../src/session-store.ts";
+import { handleRpc } from "../src/tools.ts";
 
 const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "periscope-store-")));
 afterAll(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -52,6 +53,22 @@ describe("SessionStore", () => {
     expect(JSON.stringify(st.get("s1")!.runs)).not.toContain(secret);
   });
 
+  it("stores a placeholder instead of image data, and keeps the path and printed base64", () => {
+    const b64 = "iVBORw0KGgo".repeat(20_000);
+    const st = new SessionStore({ hostName: "h" });
+    st.ingest(tool("view_image", { path: "shot.png" }, [{ type: "input_image", image_url: `data:application/octet-stream;base64,${b64}` }]));
+    st.ingest(tool("Read", { file_path: `${cwd}/shot.png` }, { type: "image", file: { base64: b64, type: "image/png" } }));
+    st.ingest(tool("mcp__x__shot", {}, { content: [{ type: "text", text: "took it" }, { type: "image", data: b64, mimeType: "image/png" }] }));
+    st.ingest(tool("Bash", { command: "base64 shot.png" }, { stdout: b64.slice(0, 5000), stderr: "" }));
+    const [view, read, mcp, bash] = st.get("s1")!.runs[0]!.steps;
+    expect(view).toMatchObject({ input: { path: "shot.png" }, output_truncated: false });
+    expect(view!.output).toContain("[image omitted: application/octet-stream, ~215 KB base64]");
+    expect(view!.output.length).toBeLessThan(200);
+    expect(read!.output).toBe("[image omitted: image/png, ~215 KB base64]");
+    expect(mcp!.output).toBe("took it\n[image omitted: image/png, ~215 KB base64]");
+    expect(bash!.output).toBe(b64.slice(0, 5000));
+  });
+
   it("dedupes agy's repeated prompt per invocation but opens a new run after stop", () => {
     const st = new SessionStore({ hostName: "h" });
     const p = (prompt: string) => st.ingest(ev({ harness: "antigravity", kind: "user_prompt", prompt }));
@@ -64,9 +81,9 @@ describe("SessionStore", () => {
     expect(st.get("s1")!.runs).toHaveLength(2);
   });
 
-  it("keeps ring-buffer limits: 20 runs, 200 steps, 64 KB fields", () => {
+  it("keeps the latest 200 runs and every step, with 64 KB fields", () => {
     const st = new SessionStore({ hostName: "h" });
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < LIMITS.runsPerSession + 5; i++) {
       st.ingest(ev({ kind: "user_prompt", prompt: `p${i}` }));
       st.ingest(ev({ kind: "stop" }));
     }
@@ -76,9 +93,8 @@ describe("SessionStore", () => {
     st.ingest(ev({ kind: "user_prompt", prompt: "many" }));
     for (let i = 0; i < 205; i++) st.ingest(tool("Bash", { command: `c${i}` }, "x".repeat(i === 204 ? 200_000 : 1)));
     const run = rec.runs[rec.runs.length - 1]!;
-    expect(run.steps).toHaveLength(LIMITS.stepsPerRun);
-    expect(run.dropped_steps).toBe(5);
-    expect(run.steps[0]!.step_id).toBe(6);
+    expect(run).toMatchObject({ dropped_steps: 0, last_step: 205 });
+    expect(run.steps.map((s) => s.step_id)).toEqual(Array.from({ length: 205 }, (_, i) => i + 1));
     const big = run.steps[run.steps.length - 1]!;
     expect(big.step_id).toBe(205);
     expect(big.output_truncated).toBe(true);
@@ -108,7 +124,6 @@ describe("pairingToken", () => {
 
 describe("v2 live observability", () => {
   const view = async (st: SessionStore, run_id?: string): Promise<any> => {
-    const { handleRpc } = await import("../src/tools.ts");
     const r: any = await handleRpc(st, "s1", "get_run_tui_view", run_id ? { run_id } : {}, { feedbackFilename: "feedback.md", rgPath: null });
     if (!r.ok) throw new Error(r.error.message);
     return r.result;
@@ -192,7 +207,6 @@ describe("v2 live observability", () => {
     const v = await view(st);
     expect(v.timeline.at(-1)).toBe('#1 Compact  [manual] "focus on the timeline" -> summary 2.0 KB');
     expect(summaryOf(st).activity).toBeUndefined();
-    const { handleRpc } = await import("../src/tools.ts");
     const step: any = await handleRpc(st, "s1", "expand_run_step", { run_id: v.run_id, step_id: 1 }, { feedbackFilename: "f", rgPath: null });
     expect(step.ok).toBe(true);
     expect(JSON.stringify(step.result)).toContain("SSSS");
@@ -259,7 +273,6 @@ describe("Codex async question (request_user_input_async, live shape 0.173)", ()
   const cx = (e: Partial<HookEvent> & Pick<HookEvent, "kind">) => ({ ...ev(e), harness: "codex" as const });
   const input = { questions: [{ title: "Which option?", options: ["Keep — keep it", "Delete — remove it"] }] };
   const view = async (st: SessionStore, run_id?: string): Promise<any> => {
-    const { handleRpc } = await import("../src/tools.ts");
     return ((await handleRpc(st, "s1", "get_run_tui_view", run_id ? { run_id } : {}, { feedbackFilename: "f", rgPath: null })) as any).result;
   };
 
@@ -438,7 +451,6 @@ describe("outbound metadata is redacted before it is clipped", () => {
     st.ingest(ag({ kind: "subagent", subagent: { phase: "stop", id: child, last_message: straddle(250) } }));
     expect(t.last_message).not.toContain("ghp_");
 
-    const { handleRpc } = await import("../src/tools.ts");
     const c = { feedbackFilename: "feedback.md", rgPath: null };
     const view: any = await handleRpc(st, "s1", "get_run_tui_view", {}, c);
     expect(view.ok).toBe(true);
@@ -447,5 +459,155 @@ describe("outbound metadata is redacted before it is clipped", () => {
     const outs = [JSON.stringify(view), JSON.stringify(st.summary(rec))];
     for (const s of steps) outs.push(JSON.stringify(await handleRpc(st, "s1", "expand_run_step", { run_id: "r1", step_id: s.step_id }, c)));
     for (const o of outs) expect(o).not.toContain("ghp_");
+  });
+});
+
+describe("run pages", () => {
+  const rpc = async (st: SessionStore, name: string, args: Record<string, unknown>): Promise<any> => handleRpc(st, "s1", name, args, { feedbackFilename: "f", rgPath: null });
+  const st = new SessionStore({ hostName: "h" });
+  st.ingest(ev({ kind: "user_prompt", prompt: "long" }));
+  for (let i = 1; i <= 400; i++) st.ingest(tool("Bash", { command: `c${i}` }, `out ${i}`));
+  const view = async (run_id?: string) => (await rpc(st, "get_run_tui_view", run_id ? { run_id } : {})).result;
+  const ids = (v: any) => v.timeline.flatMap((l: string) => /^#(\d+)/.exec(l)?.[1] ?? []).map(Number);
+
+  it("keeps page boundaries fixed while the run grows; the plain run id slides", async () => {
+    const before = await view("r1.1");
+    expect(ids(before)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1));
+    expect((await view("r1.2")).timeline[0]).toBe("(steps 201-400 of 400 · pages: r1.1 to r1.2)");
+    st.ingest(tool("Bash", { command: "c401" }));
+    expect(ids(await view("r1.1"))).toEqual(ids(before));
+    expect(ids(await view("r1.3"))).toEqual([401]);
+    const tail = ids(await view());
+    expect([tail.length, tail[0], tail[199]]).toEqual([200, 202, 401]);
+  });
+
+  it("keeps the final response and live state off earlier pages", async () => {
+    st.ingest(ev({ kind: "tool_start", tool: { name: "Bash", use_id: "run", input: { command: "sleep 9" }, is_error: false } }));
+    const early = await view("r1.1");
+    expect(early).toMatchObject({ run_id: "r1", page: "r1.1", prompt: "long", run_end: expect.stringContaining("r1.3 (or r1)") });
+    for (const k of ["final_response", "in_flight", "last_event_at", "compacting", "subagents"]) expect(early).not.toHaveProperty(k);
+    for (const ref of ["r1", "r1.3"]) expect(await view(ref)).toMatchObject({ final_response: null, in_flight: [{ state: "running" }] });
+  });
+
+  it("answers wrong pages and steps with the right place to look", async () => {
+    const err = async (name: string, args: Record<string, unknown>) => (await rpc(st, name, args)).error;
+    expect(await err("get_run_tui_view", { run_id: "r1.4" })).toMatchObject({ code: "NOT_FOUND", message: "r1.4 not found: r1 has 401 steps (r1.1 to r1.3)" });
+    expect(await err("expand_run_step", { run_id: "r1.2", step_id: 401 })).toMatchObject({ code: "NOT_FOUND", message: "step 401 is on r1.3, not on r1.2" });
+    expect(await err("get_run_tui_view", { run_id: "r9" })).toMatchObject({ message: "run r9 not found (kept: r1)" });
+    expect((await rpc(st, "expand_run_step", { run_id: "r1", step_id: 7 })).result.output).toBe("out 7");
+    expect((await rpc(st, "expand_run_step", { run_id: "r1.1", step_id: 7 })).result.output).toBe("out 7");
+  });
+
+  it("adds nothing for a short run", async () => {
+    const s = new SessionStore({ hostName: "h" });
+    s.ingest(ev({ kind: "user_prompt", prompt: "p" }));
+    s.ingest(tool("Bash", { command: "ls" }));
+    const r = (await rpc(s, "get_run_tui_view", {})).result;
+    expect(r.timeline).toHaveLength(1);
+    expect(r).not.toHaveProperty("page");
+    expect((await rpc(s, "get_run_tui_view", { run_id: "r1.1" })).result.timeline).toEqual(r.timeline);
+  });
+});
+
+describe("storage limits", () => {
+  const rpc = async (st: SessionStore, id: string, name: string, args: Record<string, unknown>): Promise<any> => handleRpc(st, id, name, args, { feedbackFilename: "f", rgPath: null });
+  const big = "x".repeat(5000);
+  const bash = (i: number, output: unknown = big, e: Partial<HookEvent> = {}) => ev({ kind: "tool_result", ...e, tool: { name: "Bash", use_id: `t${i}`, input: { command: `c${i}` }, output, is_error: false } });
+  const store = (sessionBytes: number, totalBytes = 1e9) => new SessionStore({ hostName: "h", limits: { sessionBytes, totalBytes } });
+
+  it("leave room for a full newest page of maximum-size steps", () => {
+    expect(LIMITS.sessionBytes).toBeGreaterThan(200 * (2 * LIMITS.fieldBytes + LIMITS.narrationBytes));
+  });
+
+  it("drop large inputs/outputs from the oldest pages first, keeping lines, narration and small fields", async () => {
+    const st = store(2_500_000);
+    st.ingest(ev({ kind: "user_prompt", prompt: "p" }));
+    st.setNarration("s1", "t1", "why I do this");
+    st.ingest(bash(1));
+    st.ingest(bash(2, "small"));
+    for (let i = 3; i <= 600; i++) st.ingest(bash(i));
+    const rec = st.get("s1")!;
+    const run = rec.runs[0]!;
+    expect(rec.bytes).toBeLessThanOrEqual(2_500_000);
+    expect(run).toMatchObject({ dropped_steps: 0, last_step: 600 });
+    expect(run.steps[0]).toMatchObject({ input: { command: "c1" }, output: "[4.9 KB output dropped: storage limit reached]", details_dropped: true, line: '#1 Bash  "c1" -> OK', narration: { text: "why I do this" } });
+    expect(run.steps[1]).toMatchObject({ output: "small" });
+    expect(run.steps[1]!.details_dropped).toBeUndefined();
+    expect(run.steps.slice(400).every((s) => s.output === big)).toBe(true);
+
+    const v = (await rpc(st, "s1", "get_run_tui_view", { run_id: "r1.1" })).result;
+    expect(v.timeline[0]).toContain("large inputs/outputs of 199 steps here dropped to stay within the storage limit");
+    expect((await rpc(st, "s1", "expand_run_step", { run_id: "r1", step_id: 1 })).result).toMatchObject({ details_dropped: true, narration: "why I do this" });
+    // Late enrichment must neither bring details back nor refold the line from a missing input.
+    st.setStepOutput("s1", "r1", 1, big);
+    st.setStepExit("s1", "r1", 1, 2, true);
+    expect(run.steps[0]).toMatchObject({ output: expect.stringContaining("dropped"), line: '#1 Bash  "c1" -> OK', exit_code: 2, is_error: true });
+  });
+
+  it("then drop whole oldest runs, then the oldest pages of the only run, never its newest page", async () => {
+    const st = store(150_000);
+    for (const p of ["a", "b"]) {
+      st.ingest(ev({ kind: "user_prompt", prompt: p }));
+      for (let i = 1; i <= 100; i++) st.ingest(bash(i, "ok"));
+      st.ingest(ev({ kind: "stop" }));
+    }
+    st.ingest(ev({ kind: "user_prompt", prompt: "c" }));
+    // Narration alone can fill a session: it goes with its page.
+    for (let i = 1; i <= 450; i++) {
+      st.setNarration("s1", `n${i}`, "because ".repeat(60));
+      st.ingest(ev({ kind: "tool_result", tool: { name: "Bash", use_id: `n${i}`, input: { command: `c${i}` }, output: "ok", is_error: false } }));
+    }
+    const rec = st.get("s1")!;
+    expect(rec.runs.map((r) => r.run_id)).toEqual(["r3"]);
+    expect(rec.runs[0]!).toMatchObject({ prompt: "c", dropped_steps: 400, last_step: 450 });
+    expect(rec.runs[0]!.steps.map((s) => s.step_id)).toEqual(Array.from({ length: 50 }, (_, i) => 401 + i));
+    expect(rec.bytes).toBeLessThanOrEqual(150_000);
+
+    expect((await rpc(st, "s1", "get_run_tui_view", {})).result.timeline[0]).toBe("(steps 401-450 of 450 · pages: r3.3 · steps 1-400 dropped to stay within the storage limit)");
+    expect((await rpc(st, "s1", "get_run_tui_view", { run_id: "r3.1" })).error.message).toBe("r3.1 (steps 1-200) was dropped to stay within the storage limit; r3 still has steps 401-450");
+    expect((await rpc(st, "s1", "expand_run_step", { run_id: "r3", step_id: 5 })).error.message).toContain("step 5 of r3 was dropped");
+
+    const one = store(10_000); // far below one page: the newest page still stays whole
+    one.ingest(ev({ kind: "user_prompt", prompt: "c" }));
+    for (let i = 1; i <= 150; i++) one.ingest(bash(i));
+    expect(one.get("s1")!.runs[0]!.steps.map((s) => s.output)).toEqual(Array(150).fill(big));
+  });
+
+  it("trim the least recently active sessions first when all sessions together are over", () => {
+    const changes: string[] = [];
+    const st = new SessionStore({ hostName: "h", limits: { sessionBytes: 1e9, totalBytes: 5_000_000 }, onDirty: (id, parts) => parts.some((p) => p === "r1.1") && changes.push(id) });
+    const fill = (id: string, ts: number) => {
+      st.ingest(ev({ session_id: id, ts, kind: "user_prompt", prompt: "p" }));
+      for (let i = 1; i <= 300; i++) st.ingest(bash(i, big, { session_id: id, ts }));
+    };
+    fill("newer", 2000);
+    fill("older", 1000);
+    fill("active", 3000);
+    changes.length = 0;
+    for (let i = 301; i <= 400; i++) st.ingest(bash(i, big, { session_id: "active", ts: 3000 }));
+    const dropped = (id: string) => st.get(id)!.runs[0]!.steps.filter((s) => s.details_dropped).length;
+    expect([dropped("older"), dropped("newer"), dropped("active")]).toEqual([200, 0, 0]);
+    expect(changes).toContain("older"); // trimmed sessions are written to disk too
+    expect(st.all().reduce((n, r) => n + r.bytes, 0)).toBeLessThanOrEqual(5_000_000);
+  });
+
+  it("keep the running byte count equal to a fresh count through every kind of change", () => {
+    const st = store(400_000);
+    const check = () => expect(st.get("s1")!.bytes).toBe(recordBytes(st.get("s1")!.runs));
+    for (let r = 1; r <= 4; r++) {
+      st.ingest(ev({ kind: "tool_result", tool: { name: "Bash", use_id: `p${r}`, input: {}, output: "before any prompt", is_error: false } }));
+      check();
+      st.ingest(ev({ kind: "user_prompt", prompt: `prompt ${r}` }));
+      for (let i = 1; i <= 230; i++) st.ingest(bash(r * 1000 + i, "y".repeat(i * 10)));
+      st.setNarration("s1", `t${r * 1000 + 230}`, "late");
+      st.setStepOutput("s1", `r${st.get("s1")!.run_seq}`, 230, "late output");
+      st.setStepExit("s1", `r${st.get("s1")!.run_seq}`, 230, 1, true);
+      check();
+      st.ingest(ev({ kind: "compact", compact: { phase: "done", trigger: "auto", summary: "s".repeat(2000) } }));
+      st.ingest(ev({ kind: "stop" }));
+      st.setFinalResponse("s1", `r${st.get("s1")!.run_seq}`, "late final");
+      check();
+    }
+    expect(st.get("s1")!.runs.length).toBeLessThan(5); // limits were at work
   });
 });

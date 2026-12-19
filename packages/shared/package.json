@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./images": "./src/images.ts",
     "./protocol": "./src/protocol.ts",
     "./redact": "./src/redact.ts"
   },

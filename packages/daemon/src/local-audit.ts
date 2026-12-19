@@ -13,8 +13,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { redactSecrets } from "@periscope/shared/redact";
-import { readSnapshot, readSnapshots, type SessionFile, type SnapshotEntry } from "./persist.ts";
-import { activityOf, lastHumanPrompt, type SessionRecord } from "./session-store.ts";
+import { parseRunRef } from "./pages.ts";
+import { readSnapshot, readSnapshotMeta, readSnapshots, type SessionFile, type SnapshotEntry, snapshotPromptPreview, type SnapshotWant } from "./persist.ts";
+import { activityOf, type SessionRecord } from "./session-store.ts";
 import { expandRunStep, getRunTuiView, ToolError } from "./tools.ts";
 
 export const LOCAL_COMMANDS = ["sessions", "view", "expand"] as const;
@@ -35,7 +36,8 @@ export const LOCAL_USAGE = `usage:
       sessions recorded for this directory: the same directory, a subdirectory, a parent
       directory (not your home directory or /), or the same git repository (worktrees too)
   periscope view [<session>] [<run_id>] [--json]
-      a run's prompt, timeline with the agent's narration, live state and final response
+      a run's prompt, timeline with the agent's narration, live state and final response.
+      r3 shows run 3's latest 200 steps; r3.1, r3.2, ... its fixed pages of 200 steps
   periscope expand [<session>] <run_id> <step_id> [--max-chars N] [--json]
       one step's full input and output (N up to ${MAX_CHARS_LIMIT}, default 20000)
 
@@ -77,10 +79,8 @@ function parseArgs(cmd: LocalCommand, argv: string[]): Opts {
   return o;
 }
 
-const RUN_ARG = /^r[0-9]{1,12}$/;
-
 function runArg(a: string): string {
-  if (!RUN_ARG.test(a)) throw new UsageError(`not a run id: ${a} (run ids look like r12)`);
+  if (!parseRunRef(a)) throw new UsageError(`not a run id: ${a} (run ids look like r12, pages of long runs like r12.3)`);
   return a;
 }
 
@@ -205,11 +205,11 @@ function listing(ctx: Ctx): { entries: SnapshotEntry[]; skipped: number } {
 }
 
 interface Found {
+  entry: SnapshotEntry;
+  /** Metadata and live state only; a command loads the steps it needs with readSnapshot(). */
   rec: SessionRecord;
-  saved_at: number;
   relation: Relation | undefined;
   self: boolean;
-  unreadable_runs: string[];
 }
 
 interface Scan {
@@ -220,7 +220,7 @@ interface Scan {
   gone: number;
 }
 
-/** Sessions whose snapshot `want` accepts, newest activity first. Runs are read only for those. */
+/** Sessions whose snapshot `want` accepts, newest activity first. Reads no run files. */
 function scan(ctx: Ctx, want: (doc: SessionFile, relation: Relation | undefined) => boolean): Scan {
   const out: Scan = { found: [], others: 0, gone: 0 };
   for (const entry of listing(ctx).entries) {
@@ -237,8 +237,7 @@ function scan(ctx: Ctx, want: (doc: SessionFile, relation: Relation | undefined)
       continue;
     }
     try {
-      const s = readSnapshot(entry);
-      out.found.push({ rec: s.record, saved_at: s.saved_at, relation, self: ctx.selfIds.has(entry.doc.session_id), unreadable_runs: s.unreadable_runs });
+      out.found.push({ entry, rec: readSnapshotMeta(entry), relation, self: ctx.selfIds.has(entry.doc.session_id) });
     } catch {
       out.gone++; // restoreSession: the cwd vanished in between
     }
@@ -334,6 +333,8 @@ function activityText(ctx: Ctx, rec: SessionRecord): string | undefined {
   return `${what} · ${a.state} since ${when(ctx, a.since)}`;
 }
 
+const runCount = (f: Found) => f.entry.doc.run_count ?? f.entry.doc.run_ids.length;
+
 function summary(ctx: Ctx, f: Found) {
   const r = f.rec;
   const activity = activityOf(r);
@@ -346,10 +347,10 @@ function summary(ctx: Ctx, f: Found) {
     cwd: redactSecrets(r.cwd),
     relation: f.relation ?? null,
     self: f.self,
-    run_count: r.runs.length,
+    run_count: runCount(f),
     last_activity_at: r.last_activity_at,
-    saved_at: f.saved_at,
-    last_prompt_preview: lastHumanPrompt(r).replace(/\s+/g, " ").slice(0, 160),
+    saved_at: f.entry.doc.saved_at,
+    last_prompt_preview: snapshotPromptPreview(f.entry),
     ...(activity ? { activity } : {}),
   };
 }
@@ -373,7 +374,7 @@ function sessions(ctx: Ctx, o: Opts): void {
     const sm = summary(ctx, f);
     L.push(
       "",
-      `${shortId(ctx, r.session_id)}  ${r.harness}  ${r.status}  ${projectOf(r)}  ${r.runs.length} run${r.runs.length === 1 ? "" : "s"}  last event ${ago(r.last_activity_at, ctx.now)}${f.self ? "  (your own session)" : ""}`,
+      `${shortId(ctx, r.session_id)}  ${r.harness}  ${r.status}  ${projectOf(r)}  ${sm.run_count} run${sm.run_count === 1 ? "" : "s"}  last event ${ago(r.last_activity_at, ctx.now)}${f.self ? "  (your own session)" : ""}`,
     );
     if (f.relation !== "same dir") L.push(`  where:    ${redactSecrets(r.cwd)} (${f.relation ?? "other directory"})`);
     if (sm.last_prompt_preview) L.push(`  prompt:   "${sm.last_prompt_preview}"`);
@@ -390,6 +391,16 @@ function sessions(ctx: Ctx, o: Opts): void {
   ctx.io.out(plain(L.join("\n")) + "\n");
 }
 
+/** Read the run (or the newest one) with only the pages needed: those shown, or the one holding a step. */
+function loadRun(f: Found, ref?: string, step_id?: number) {
+  const want: SnapshotWant = ref === undefined ? {} : parseRunRef(ref)!;
+  const s = readSnapshot(f.entry, { ...want, ...(step_id !== undefined ? { step_id } : {}) });
+  const again = s.unreadable.length ? `Not readable right now (being rewritten?): ${s.unreadable.join(" ")}. Try again.` : undefined;
+  // Asked for by name (or the page of the step asked for): don't report it as "not found".
+  if (again && (step_id !== undefined || s.unreadable.some((id) => id === ref || id === want.run_id))) throw new LocalError(again);
+  return { ...s, again };
+}
+
 function view(ctx: Ctx, o: Opts): void {
   const pos = o.pos;
   if (pos.length > 2) throw new UsageError(`unexpected argument ${pos[2]}`);
@@ -397,24 +408,24 @@ function view(ctx: Ctx, o: Opts): void {
   let run: string | undefined;
   if (pos.length === 2) [sessionArg, run] = [pos[0], runArg(pos[1]!)];
   else if (pos.length === 1) {
-    if (RUN_ARG.test(pos[0]!)) run = pos[0];
+    if (parseRunRef(pos[0]!)) run = pos[0];
     else sessionArg = pos[0];
   }
   const { f, note } = select(ctx, sessionArg);
-  const r = f.rec;
+  const { record: r, saved_at, unreadable, again } = loadRun(f, run);
   const v = getRunTuiView(r, run ? { run_id: run } : {});
   const id = shortId(ctx, r.session_id);
   if (o.json) {
-    ctx.io.out(json({ session_id: r.session_id, cwd: redactSecrets(r.cwd), relation: f.relation ?? null, self: f.self, saved_at: f.saved_at, ...(f.unreadable_runs.length ? { unreadable_runs: f.unreadable_runs } : {}), ...v }));
+    ctx.io.out(json({ session_id: r.session_id, cwd: redactSecrets(r.cwd), relation: f.relation ?? null, self: f.self, saved_at, ...(unreadable.length ? { unreadable_runs: unreadable } : {}), ...v }));
     return;
   }
   const L: string[] = [];
   L.push(`Session ${r.session_id} · ${r.harness} · ${projectOf(r)} · ${r.status}${f.self ? " · your own session" : ""}`);
   L.push(`Directory: ${redactSecrets(r.cwd)}${f.relation && f.relation !== "same dir" ? ` (${f.relation})` : ""}`);
-  L.push(`Snapshot written ${when(ctx, f.saved_at)}; live state below is as of then.`);
+  L.push(`Snapshot written ${when(ctx, saved_at)}; live state below is as of then.`);
   if (note) L.push(note);
-  if (f.unreadable_runs.length) L.push(`Not readable right now (being rewritten?): ${f.unreadable_runs.join(" ")}. Try again.`);
-  L.push("", `Run ${v.run_id} · started ${when(ctx, v.started_at)} · ${v.ended_at ? `ended ${clock(v.ended_at, ctx.now)}` : "not ended"}`);
+  if (again) L.push(again);
+  L.push("", `Run ${v.page ?? v.run_id} · started ${when(ctx, v.started_at)} · ${v.ended_at ? `ended ${clock(v.ended_at, ctx.now)}` : "not ended"}`);
   if (v.origin) L.push(`Origin: ${v.origin}`);
   L.push("Prompt:", indent(v.prompt || "(empty: hooks may have been installed mid-session)"));
   L.push("", "Timeline:", ...(v.timeline.length ? v.timeline.map((l) => indent(l)) : ["  (no tool calls)"]));
@@ -433,7 +444,8 @@ function view(ctx: Ctx, o: Opts): void {
     if (c.instructions) L.push(indent(`instructions: ${c.instructions}`));
   }
   if (Array.isArray(live.subagents)) L.push("", "Subagents:", ...(live.subagents as string[]).map((s) => `  - ${s}`));
-  L.push("", "Final response:", indent(v.final_response ?? (v.ended_at ? "(none recorded)" : "(run not finished)")));
+  if ("run_end" in v) L.push("", `Final response and live state: ${v.run_end}.`);
+  else L.push("", "Final response:", indent(v.final_response ?? (v.ended_at ? "(none recorded)" : "(run not finished)")));
   L.push("", `Recent runs: ${v.recent_run_ids.join(" ")}`);
   L.push(`More: periscope view ${id} <run_id> · periscope expand ${id} ${v.run_id} <step_id>`);
   ctx.io.out(plain(L.join("\n")) + "\n");
@@ -446,9 +458,10 @@ function expand(ctx: Ctx, o: Opts): void {
   const run_id = runArg(runS!);
   const step_id = stepArg(stepS!);
   const { f, note } = select(ctx, sessionArg);
-  const x = expandRunStep(f.rec, { run_id, step_id, ...(o.maxChars ? { max_chars: o.maxChars } : {}) });
+  const { record, saved_at } = loadRun(f, run_id, step_id);
+  const x = expandRunStep(record, { run_id, step_id, ...(o.maxChars ? { max_chars: o.maxChars } : {}) });
   if (o.json) {
-    ctx.io.out(json({ session_id: f.rec.session_id, saved_at: f.saved_at, ...x }));
+    ctx.io.out(json({ session_id: f.rec.session_id, saved_at, ...x }));
     return;
   }
   const L: string[] = [];

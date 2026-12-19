@@ -67,7 +67,7 @@ describe("SessionPersistence", () => {
     expect(rec.runs.map((r) => r.run_id)).toEqual(["r1", "r2"]);
   });
 
-  it("writes one file per run and rewrites only runs that changed", () => {
+  it("writes a file per run and per page, and rewrites only what changed", () => {
     const dir = newStateDir();
     const { store, persist } = make(dir);
     for (const p of ["a", "b"]) {
@@ -84,7 +84,19 @@ describe("SessionPersistence", () => {
     expect(fs.existsSync(path.join(sdir(dir), runFileName("r3")))).toBe(true);
     expect(ino(r1)).toBe(r1Ino);
     expect(ino(sess)).not.toBe(sessIno);
-    expect(JSON.parse(fs.readFileSync(sess, "utf8"))).toMatchObject({ version: 1, session_id: "s1", run_ids: ["r1", "r2", "r3"], run_seq: 3 });
+    expect(JSON.parse(fs.readFileSync(sess, "utf8"))).toMatchObject({ version: 2, session_id: "s1", run_ids: ["r1", "r2", "r3"], run_seq: 3, run_count: 3, last_prompt_preview: "c" });
+
+    // A full page stays as it is while the run goes on.
+    for (let i = 2; i <= 201; i++) store.ingest(result("Read", `u${i}`, { file_path: `${cwd}/x.ts` }));
+    persist.flushAll();
+    const page = (p: number) => path.join(sdir(dir), runFileName(`r3.${p}`));
+    const [p1, p2] = [ino(page(1)), ino(page(2))];
+    store.ingest(result("Read", "u202", { file_path: `${cwd}/x.ts` }));
+    persist.flushAll();
+    expect(ino(page(1))).toBe(p1);
+    expect(ino(page(2))).not.toBe(p2);
+    expect(JSON.parse(fs.readFileSync(page(2), "utf8")).steps.map((s: any) => s.step_id)).toEqual([201, 202]);
+    expect(reload(dir).store.get("s1")!.runs).toEqual(store.get("s1")!.runs);
   });
 
   it("throttles ordinary changes, writes at once on Stop and SessionEnd", async () => {
@@ -151,7 +163,7 @@ describe("SessionPersistence", () => {
     expect(rec.status).toBe("idle");
   });
 
-  it("deletes run files the ring buffer dropped and the session dir on eviction", () => {
+  it("deletes run files over the run limit and the session dir on eviction", () => {
     const dir = newStateDir();
     const { store } = make(dir);
     for (let i = 0; i <= LIMITS.runsPerSession; i++) {
@@ -177,7 +189,7 @@ describe("SessionPersistence", () => {
     persist.flushAll();
     fs.rmSync(gone, { recursive: true });
     fs.mkdirSync(path.join(dir, "future"));
-    fs.writeFileSync(path.join(dir, "future", SESSION_FILE), JSON.stringify({ version: 2, session_id: "future" }));
+    fs.writeFileSync(path.join(dir, "future", SESSION_FILE), JSON.stringify({ version: 3, session_id: "future" }));
     fs.mkdirSync(path.join(dir, "broken"));
     fs.writeFileSync(path.join(dir, "broken", SESSION_FILE), "{not json");
     fs.mkdirSync(path.join(dir, "brokenold"));
@@ -188,12 +200,12 @@ describe("SessionPersistence", () => {
     const logs: string[] = [];
     const { store: st } = reload(dir, (m) => logs.push(m));
     expect(st.all().map((r) => r.session_id)).toEqual(["keep"]);
-    expect(fs.readFileSync(path.join(dir, "future", SESSION_FILE), "utf8")).toContain('"version":2');
+    expect(fs.readFileSync(path.join(dir, "future", SESSION_FILE), "utf8")).toContain('"version":3');
     expect(fs.existsSync(path.join(dir, "broken"))).toBe(true);
     expect(fs.existsSync(sdir(dir, "nocwd"))).toBe(true); // may come back (e.g. a remount)
     expect(fs.existsSync(sdir(dir, "old"))).toBe(false);
     expect(fs.existsSync(path.join(dir, "brokenold"))).toBe(false);
-    expect(logs.join("\n")).toMatch(/future.*schema version 2/);
+    expect(logs.join("\n")).toMatch(/future.*schema version 3/);
   });
 
   it("skips a damaged run file but keeps the rest of the session", () => {
@@ -209,6 +221,123 @@ describe("SessionPersistence", () => {
     expect(rec.run_seq).toBe(2);
   });
 
+  it("after an unreadable page, keeps the steps that follow it, without gaps", () => {
+    const dir = newStateDir();
+    const { store, persist } = make(dir);
+    store.ingest(ev({ kind: "user_prompt", prompt: "a" }));
+    for (let i = 1; i <= 450; i++) store.ingest(result("Bash", `t${i}`, { command: `c${i}` }));
+    persist.flushAll();
+    fs.writeFileSync(path.join(sdir(dir), runFileName("r1.2")), "{cut off");
+    const logs: string[] = [];
+    const run = reload(dir, (m) => logs.push(m)).store.get("s1")!.runs[0]!;
+    expect(run).toMatchObject({ dropped_steps: 400, last_step: 450 });
+    expect(run.steps.map((s) => s.step_id)).toEqual(Array.from({ length: 50 }, (_, i) => 401 + i));
+    expect(logs.join("\n")).toContain("run r1.2 unreadable");
+  });
+
+  it("loads steps written after the run file (crash between the two writes)", () => {
+    const dir = newStateDir();
+    const { store, persist } = make(dir);
+    store.ingest(ev({ kind: "user_prompt", prompt: "a" }));
+    store.ingest(result("Bash", "t1", { command: "one" }));
+    persist.flushAll();
+    const head = fs.readFileSync(path.join(sdir(dir), runFileName("r1")), "utf8");
+    store.ingest(result("Bash", "t2", { command: "two" }));
+    persist.flushAll();
+    fs.writeFileSync(path.join(sdir(dir), runFileName("r1")), head);
+    const st = reload(dir).store;
+    expect(st.get("s1")!.runs[0]!).toMatchObject({ last_step: 2, dropped_steps: 0 });
+    expect(st.ingest(result("Bash", "t3", { command: "three" })).step!.step_id).toBe(3);
+  });
+
+  describe("version 1 snapshots", () => {
+    /** Rewrite a session as releases before run pages wrote it: each run in one file, with its last 200 steps. */
+    function downgrade(dir: string, store: SessionStore) {
+      const d = sdir(dir);
+      for (const f of fs.readdirSync(d)) if (f.startsWith("run-")) fs.rmSync(path.join(d, f));
+      for (const { last_step, ...r } of store.get("s1")!.runs) {
+        const steps = r.steps.slice(-200);
+        fs.writeFileSync(path.join(d, runFileName(r.run_id)), JSON.stringify({ version: 1, session_id: "s1", run: { ...r, steps, dropped_steps: last_step - steps.length } }));
+      }
+      const { run_count: _c, last_prompt_preview: _p, ...sess } = JSON.parse(fs.readFileSync(path.join(d, SESSION_FILE), "utf8"));
+      fs.writeFileSync(path.join(d, SESSION_FILE), JSON.stringify({ ...sess, version: 1 }));
+    }
+    const versions = (dir: string) =>
+      Object.fromEntries(fs.readdirSync(sdir(dir)).sort().map((f) => [f, JSON.parse(fs.readFileSync(path.join(sdir(dir), f), "utf8")).version]));
+    function seed() {
+      const dir = newStateDir();
+      const { store, persist } = make(dir);
+      store.ingest(ev({ kind: "user_prompt", prompt: "a" }));
+      store.ingest(result("Bash", "a1", { command: "first" }));
+      store.ingest(ev({ kind: "stop", final_response: "A" }));
+      store.ingest(ev({ kind: "user_prompt", prompt: "b" }));
+      for (let i = 1; i <= 450; i++) store.ingest(result("Bash", `t${i}`, { command: `c${i}` }));
+      persist.flushAll();
+      downgrade(dir, store);
+      return dir;
+    }
+
+    it("load as they are, and stay version 1 until the session changes", () => {
+      const dir = seed();
+      const before = fs.readFileSync(path.join(sdir(dir), runFileName("r2")), "utf8");
+      const { store, persist } = reload(dir);
+      persist.flushAll();
+      expect(fs.readFileSync(path.join(sdir(dir), runFileName("r2")), "utf8")).toBe(before);
+      expect(versions(dir)).toEqual({ "run-r1.json": 1, "run-r2.json": 1, "session.json": 1 });
+      expect(store.get("s1")!.runs[1]!).toMatchObject({ dropped_steps: 250, last_step: 450 });
+    });
+
+    it("are rewritten run by run as version 2 on the first change, losing nothing", () => {
+      const dir = seed();
+      const { store, persist } = reload(dir);
+      expect(store.ingest(result("Bash", "t451", { command: "c451" })).step!.step_id).toBe(451);
+      persist.flushAll();
+      // r1 did not change: still version 1 in a version 2 session, and both load.
+      expect(versions(dir)).toEqual({ "run-r1.json": 1, "run-r2.2.json": 2, "run-r2.3.json": 2, "run-r2.json": 2, "session.json": 2 });
+      const rec = reload(dir).store.get("s1")!;
+      expect(rec.runs).toEqual(store.get("s1")!.runs);
+      expect(rec.runs[1]!.steps.map((s) => s.step_id)).toEqual(Array.from({ length: 201 }, (_, i) => 251 + i));
+      expect(rec.runs[0]).toMatchObject({ prompt: "a", final_response: "A", last_step: 1 });
+    });
+
+    it("load after a crash halfway through that rewrite", () => {
+      const dir = seed();
+      const v1 = fs.readFileSync(path.join(sdir(dir), SESSION_FILE), "utf8");
+      const { store, persist } = reload(dir);
+      store.ingest(result("Bash", "t451", { command: "c451" }));
+      persist.flushAll();
+      fs.writeFileSync(path.join(sdir(dir), SESSION_FILE), v1); // runs already rewritten, session.json not yet
+      expect(reload(dir).store.get("s1")!.runs).toEqual(store.get("s1")!.runs);
+    });
+  });
+
+  it("writes trimmed pages, deletes the files of dropped ones, and restores both", () => {
+    const dir = newStateDir();
+    let p: SessionPersistence | undefined;
+    const limits = { sessionBytes: 1_500_000, totalBytes: 1e9 };
+    const store = new SessionStore({ hostName: "h", limits, onDirty: (id, parts, urgent) => p?.markDirty(id, parts, urgent) });
+    p = new SessionPersistence({ dir, store, flushMs: 60_000 });
+    store.ingest(ev({ kind: "user_prompt", prompt: "a" }));
+    for (let i = 1; i <= 650; i++) store.ingest(result("Bash", `t${i}`, { command: `c${i}` }, "x".repeat(3000)));
+    p.flushAll();
+    const run = store.get("s1")!.runs[0]!;
+    expect(run.steps[0]).toMatchObject({ step_id: 1, details_dropped: true });
+    const rec = reload(dir).store.get("s1")!;
+    expect(rec.runs[0]!.steps).toEqual(run.steps);
+    expect(rec.bytes).toBe(store.get("s1")!.bytes);
+
+    // A lower limit at the next start: even timeline lines don't fit, so whole pages go.
+    const { persist: p2 } = make(dir);
+    let p3: SessionPersistence | undefined;
+    const small = new SessionStore({ hostName: "h", limits: { sessionBytes: 200_000, totalBytes: 1e9 }, onDirty: (id, parts, urgent) => p3?.markDirty(id, parts, urgent) });
+    p3 = new SessionPersistence({ dir, store: small, flushMs: 60_000 });
+    for (const r of p2.load()) small.restore(r);
+    p3.flushAll();
+    expect(small.get("s1")!.runs[0]!).toMatchObject({ dropped_steps: 600, last_step: 650 });
+    expect(fs.readdirSync(sdir(dir)).sort()).toEqual(["run-r1.4.json", "run-r1.json", "session.json"]);
+    expect(reload(dir).store.get("s1")!.runs[0]!.steps).toHaveLength(50);
+  });
+
   it("redacts again on load (a snapshot from an older release may hold text newer patterns catch)", () => {
     const dir = newStateDir();
     const { store } = make(dir);
@@ -219,7 +348,10 @@ describe("SessionPersistence", () => {
     const doc = JSON.parse(fs.readFileSync(runFile, "utf8"));
     doc.run.prompt = `use ${SECRET}`;
     doc.run.final_response = SECRET;
-    Object.assign(doc.run.steps[0], { input: { command: `echo ${SECRET}` }, output: SECRET, line: SECRET, narration: { text: SECRET, truncated: false } });
+    const pageFile = path.join(sdir(dir), runFileName("r1.1"));
+    const pageDoc = JSON.parse(fs.readFileSync(pageFile, "utf8"));
+    Object.assign(pageDoc.steps[0], { input: { command: `echo ${SECRET}` }, output: SECRET, line: SECRET, narration: { text: SECRET, truncated: false } });
+    fs.writeFileSync(pageFile, JSON.stringify(pageDoc));
     fs.writeFileSync(runFile, JSON.stringify(doc));
     const sessFile = path.join(sdir(dir), SESSION_FILE);
     const sess = JSON.parse(fs.readFileSync(sessFile, "utf8"));

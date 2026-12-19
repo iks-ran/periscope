@@ -15,7 +15,8 @@ import { ErrorCode } from "@periscope/shared/protocol";
 import { redactAndTruncate, redactSecrets } from "@periscope/shared/redact";
 import { isSensitivePath, SandboxError, SENSITIVE_SEARCH_GLOBS } from "./sandbox.ts";
 import type { HostInfo } from "./host-info.ts";
-import { LIMITS, type Narration, type SessionRecord, type SessionStore, type Step } from "./session-store.ts";
+import { pageId, pageOf, parseRunRef, stepRange } from "./pages.ts";
+import { LIMITS, type Narration, type Run, type SessionRecord, type SessionStore, type Step } from "./session-store.ts";
 
 export class ToolError extends Error {
   readonly code: string;
@@ -66,15 +67,40 @@ function run(cmd: string, args: string[], cwd: string, timeoutMs = 10_000, maxBu
 
 const RunViewArgs = z.object({ run_id: z.string().max(32).optional() });
 
-function findRun(rec: SessionRecord, run_id?: string) {
-  const run = run_id ? rec.runs.find((r) => r.run_id === run_id) : rec.runs[rec.runs.length - 1];
-  if (!run) throw new ToolError(ErrorCode.NOT_FOUND, run_id ? `run ${run_id} not found (only the latest 20 runs are kept)` : "no runs recorded yet");
-  return run;
+/** Resolve "r3", "r3.2" or nothing (the latest run). */
+function findRun(rec: SessionRecord, ref?: string): { run: Run; page?: number } {
+  const r = ref === undefined ? undefined : parseRunRef(ref);
+  const run = ref === undefined ? rec.runs[rec.runs.length - 1] : rec.runs.find((x) => x.run_id === r?.run_id);
+  if (!run) {
+    if (!rec.runs.length) throw new ToolError(ErrorCode.NOT_FOUND, "no runs recorded yet");
+    throw new ToolError(ErrorCode.NOT_FOUND, `run ${ref} not found (kept: ${span(rec.runs[0]!.run_id, rec.runs[rec.runs.length - 1]!.run_id)})`);
+  }
+  const page = r?.page;
+  const last = pageOf(run.last_step);
+  if (page !== undefined && page > last) throw new ToolError(ErrorCode.NOT_FOUND, `${ref} not found: ${run.run_id} has ${run.last_step} steps (${span(pageId(run.run_id, 1), pageId(run.run_id, last))})`);
+  return { run, page };
+}
+
+const span = (a: string, b: string) => (a === b ? a : `${a} to ${b}`);
+const DROPPED = "dropped to stay within the storage limit";
+
+/** Where the shown steps sit in the run. Nothing to say for a short run held in full. */
+function rangeNote(run: Run, shown: Step[], from: number, to: number): string[] {
+  const lastPage = pageOf(run.last_step);
+  const notes: string[] = [];
+  if (lastPage > 1 || run.dropped_steps) {
+    const kept = span(pageId(run.run_id, Math.min(pageOf(run.dropped_steps + 1), lastPage)), pageId(run.run_id, lastPage));
+    notes.push(`steps ${Math.max(from, run.dropped_steps + 1)}-${to} of ${run.last_step}`, `pages: ${kept}`);
+    if (run.dropped_steps) notes.push(`steps 1-${run.dropped_steps} ${DROPPED}`);
+  }
+  const trimmed = shown.filter((s) => s.details_dropped).length;
+  if (trimmed) notes.push(`large inputs/outputs of ${trimmed} steps here ${DROPPED}`);
+  return notes.length ? [`(${notes.join(" · ")})`] : [];
 }
 
 /**
  * Narration bytes one get_run_tui_view response shows in full. Steps keep up to
- * LIMITS.narrationBytes each, so 200 steps could reach ~1.6 MB: past this budget, older
+ * LIMITS.narrationBytes each, so a page of 200 steps could reach ~1.6 MB: past this budget, older
  * narration is clipped with a pointer to expand_run_step. Newest steps are filled first.
  */
 export const NARRATION_VIEW_BUDGET = 32 * 1024;
@@ -108,17 +134,23 @@ function timelineLines(steps: Step[]): string[] {
 
 export function getRunTuiView(rec: SessionRecord, raw: unknown) {
   const { run_id } = RunViewArgs.parse(raw);
-  const run = findRun(rec, run_id);
+  const { run, page } = findRun(rec, run_id);
+  const { from, to } = stepRange(run.last_step, page);
+  if (page !== undefined && run.last_step > 0 && to <= run.dropped_steps) throw new ToolError(ErrorCode.NOT_FOUND, `${run_id} (steps ${from}-${to}) was ${DROPPED}; ${run.run_id} still has steps ${run.dropped_steps + 1}-${run.last_step}`);
+  const steps = run.steps.filter((s) => s.step_id >= from && s.step_id <= to);
+  // The run ends on its last page: an earlier one must not look as if the run ended there.
+  const lastPage = pageOf(run.last_step);
+  const atEnd = page === undefined || page === lastPage;
   return {
     session: { project: redactSecrets(rec.project), branch: redactSecrets(rec.branch), harness: rec.harness, status: rec.status },
     run_id: run.run_id,
+    ...(page !== undefined ? { page: pageId(run.run_id, page) } : {}),
     started_at: run.started_at,
     ended_at: run.ended_at ?? null,
     ...(run.origin ? { origin: ORIGIN_TEXT[run.origin] } : {}),
     prompt: run.prompt,
-    timeline: [...(run.dropped_steps ? [`(${run.dropped_steps} earlier steps dropped)`] : []), ...timelineLines(run.steps)],
-    ...liveView(rec, run),
-    final_response: run.final_response ?? null,
+    timeline: [...rangeNote(run, steps, from, to), ...timelineLines(steps)],
+    ...(atEnd ? { ...liveView(rec, run), final_response: run.final_response ?? null } : { run_end: `not on this page: the final response and live state are on ${pageId(run.run_id, lastPage)} (or ${run.run_id})` }),
     recent_run_ids: rec.runs.slice(-5).map((r) => r.run_id).reverse(),
   };
 }
@@ -177,9 +209,13 @@ const ExpandArgs = z.object({
 
 export function expandRunStep(rec: SessionRecord, raw: unknown) {
   const a = ExpandArgs.parse(raw);
-  const run = findRun(rec, a.run_id);
+  const { run, page } = findRun(rec, a.run_id);
+  const home = pageId(run.run_id, pageOf(a.step_id));
+  if (a.step_id <= run.dropped_steps) throw new ToolError(ErrorCode.NOT_FOUND, `step ${a.step_id} of ${run.run_id} was ${DROPPED}`);
+  if (a.step_id > run.last_step) throw new ToolError(ErrorCode.NOT_FOUND, `step ${a.step_id} not found in ${run.run_id} (last step: ${run.last_step})`);
+  if (page !== undefined && page !== pageOf(a.step_id)) throw new ToolError(ErrorCode.NOT_FOUND, `step ${a.step_id} is on ${home}, not on ${a.run_id}`);
   const step = run.steps.find((s) => s.step_id === a.step_id);
-  if (!step) throw new ToolError(ErrorCode.NOT_FOUND, `step ${a.step_id} not found in ${run.run_id}`);
+  if (!step) throw new ToolError(ErrorCode.NOT_FOUND, `step ${a.step_id} of ${run.run_id} is not readable right now`); // snapshot view with an unreadable page
   const cut = (t: string) => (t.length > a.max_chars ? { text: t.slice(0, a.max_chars), truncated: true } : { text: t, truncated: false });
   const input = cut(typeof step.input === "string" ? step.input : JSON.stringify(step.input, null, 2) ?? "");
   const output = cut(step.output);
@@ -194,6 +230,7 @@ export function expandRunStep(rec: SessionRecord, raw: unknown) {
     ...(step.narration ? { narration: step.narration.text, narration_truncated: step.narration.truncated } : {}),
     input: input.text,
     output: output.text,
+    ...(step.details_dropped ? { details_dropped: true } : {}),
     truncated: input.truncated || output.truncated || step.output_truncated,
   };
 }

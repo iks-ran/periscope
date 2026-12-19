@@ -49,7 +49,7 @@ Coding agents are fast at writing code and bad at grading their own homework. A 
 | Component | Runs on | What it does |
 | :--- | :--- | :--- |
 | **`periscope hook`** | Dev machine (per event) | Normalizes harness stdin JSON and POSTs to `127.0.0.1:47891`. Prints nothing (except JSON required by Antigravity), always exits `0`, times out at `300 ms`. |
-| **`periscope daemon`** | Dev machine (service) | Keeps the last 20 runs × 200 steps per session (redacted), snapshotted to `~/.periscope/state` so a restart keeps them; folds timelines, enriches missing fields from transcripts, and serves sandboxed tools over Tailscale. |
+| **`periscope daemon`** | Dev machine (service) | Keeps up to 32 MB of redacted history per session (long runs in pages of 200 steps: `r3.1`, `r3.2`, ...), snapshotted to `~/.periscope/state` so a restart keeps them; folds timelines, enriches missing fields from transcripts, and serves sandboxed tools over Tailscale. |
 | **`periscope hub`** | Always-on tailnet host | Dual-port isolated server: Tailscale-only southbound WebSocket (`:8788`) and loopback northbound `/mcp` (`127.0.0.1:8787`) behind `tailscale funnel` + OAuth 2.1. |
 | **`periscope sessions` / `view` / `expand`** | Dev machine (on demand) | Read-only [local review](#local-review-same-machine) for another agent on the same machine: reads the daemon's snapshots from disk, with no daemon connection and no token. |
 
@@ -170,7 +170,7 @@ instead of applying them blindly.
 | :--- | :--- |
 | `list_sessions` | Active sessions across connected hosts with `pairing_token`, `session_key`, and live `activity` |
 | `connect_session` | Bind chat to a session by pairing token or `host:session_id`; returns metadata and latest run |
-| `get_run_tui_view` | Prompt, folded timeline (with the agent's full text between tool calls as `says:` lines; older ones are clipped past 32 KB per response), final response, recent run IDs, plus `in_flight`, `compacting`, `subagents` |
+| `get_run_tui_view` | Prompt, folded timeline (with the agent's full text between tool calls as `says:` lines; older ones are clipped past 32 KB per response), final response, recent run IDs, pages of long runs (`r3.1`, `r3.2`), plus `in_flight`, `compacting`, `subagents` |
 | `expand_run_step` | Full redacted arguments, output and preceding narration of one step |
 | `list_files` | Project directory tree (excludes `.git`, `node_modules`, and blocked files) |
 | `search_code` | Read-only code search via `rg` (Node fallback if absent) |

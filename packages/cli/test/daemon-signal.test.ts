@@ -48,7 +48,7 @@ describe("periscope daemon signals", () => {
       expect(fs.existsSync(runFile)).toBe(false); // still inside the write throttle
       p.kill(sig);
       expect(await exited).toBe(0);
-      expect(JSON.parse(fs.readFileSync(runFile, "utf8"))).toMatchObject({ version: 1, session_id: "sig1", run: { run_id: "r1", prompt: `before ${sig}` } });
+      expect(JSON.parse(fs.readFileSync(runFile, "utf8"))).toMatchObject({ version: 2, session_id: "sig1", run: { run_id: "r1", prompt: `before ${sig}` } });
     }, 15_000);
   }
 });

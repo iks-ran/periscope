@@ -249,10 +249,14 @@ describe("periscope view / expand", () => {
     const rf = path.join(M.state, sessionDirName("sec-1"), runFileName("r1"));
     const doc = JSON.parse(fs.readFileSync(rf, "utf8"));
     doc.run.prompt = `deploy with ${SECRET}`;
-    doc.run.steps[0].input = { command: `echo ${SECRET}` };
-    doc.run.steps[0].output = SECRET;
     doc.run.final_response = `used ${SECRET}`;
     fs.writeFileSync(rf, JSON.stringify(doc));
+    const pf = path.join(M.state, sessionDirName("sec-1"), runFileName("r1.1"));
+    const pg = JSON.parse(fs.readFileSync(pf, "utf8"));
+    Object.assign(pg.steps[0], { input: { command: `echo ${SECRET}` }, output: SECRET });
+    fs.writeFileSync(pf, JSON.stringify(pg));
+    const sf = path.join(M.state, sessionDirName("sec-1"), SESSION_FILE);
+    fs.writeFileSync(sf, JSON.stringify({ ...JSON.parse(fs.readFileSync(sf, "utf8")), last_prompt_preview: `deploy with ${SECRET}` }));
     const outs = [run("view", [], { cwd: M.repo, home: M.home }), run("view", ["--json"], { cwd: M.repo, home: M.home }), run("expand", ["r1", "1"], { cwd: M.repo, home: M.home }), run("sessions", ["--json"], { cwd: M.repo, home: M.home })];
     for (const o of outs) {
       expect(o.code).toBe(0);
@@ -296,7 +300,7 @@ describe("snapshot access", () => {
     fs.utimesSync(broken, new Date(T - 30 * 3600_000), new Date(T - 30 * 3600_000));
     const future = path.join(M.state, "future-1");
     fs.mkdirSync(future, { mode: 0o700 });
-    fs.writeFileSync(path.join(future, SESSION_FILE), JSON.stringify({ version: 2, session_id: "future-1" }), { mode: 0o600 });
+    fs.writeFileSync(path.join(future, SESSION_FILE), JSON.stringify({ version: 3, session_id: "future-1" }), { mode: 0o600 });
     fs.chmodSync(M.state, 0o750); // the daemon would tighten this to 0700
     fs.writeFileSync(path.join(M.state, sessionDirName("ok-1"), ".run-r9.json.abc.tmp"), "partial"); // the daemon would delete it
 
@@ -350,5 +354,78 @@ describe("snapshot access", () => {
     const linked = run("sessions", [], { cwd: M.repo, home: M.home });
     expect(linked.code).toBe(1);
     expect(linked.err).toContain("is not a directory");
+  });
+});
+
+describe("long runs", () => {
+  const M = layout("long");
+  const w = writer(M.state);
+  const e = mk("long-1", M.repo);
+  w.store.ingest(e({ kind: "user_prompt", prompt: "first" }));
+  w.store.ingest(e({ kind: "stop", final_response: "ok" }));
+  w.store.ingest(e({ kind: "user_prompt", prompt: "the long one" }));
+  for (let i = 1; i <= 450; i++) w.store.ingest(e({ kind: "tool_result", tool: { name: "Bash", use_id: `t${i}`, input: { command: `echo ${i}` }, output: `out ${i}`, is_error: false } }));
+  w.store.ingest(e({ kind: "stop", final_response: "all done" }));
+  w.persist.flushAll();
+  const at = { cwd: M.repo, home: M.home };
+  const dir = path.join(M.state, sessionDirName("long-1"));
+  /** Run with some files unreadable: only what a command really needs may be missing. */
+  const without = (names: string[], f: () => void) => {
+    for (const n of names) fs.renameSync(path.join(dir, runFileName(n)), path.join(dir, `hidden-${n}`));
+    try {
+      f();
+    } finally {
+      for (const n of names) fs.renameSync(path.join(dir, `hidden-${n}`), path.join(dir, runFileName(n)));
+    }
+  };
+
+  it("shows the latest 200 steps, or one fixed page", () => {
+    const r = run("view", [], at).out;
+    expect(r).toContain("Run r2 ·");
+    expect(r).toContain("(steps 251-450 of 450 · pages: r2.1 to r2.3)");
+    expect(r).toContain("#251 Bash");
+    expect(r).not.toContain("#250 Bash");
+    expect(r).toContain("Final response:\n  all done");
+    const p = run("view", ["long-1", "r2.1"], at).out;
+    expect(p).toContain("Run r2.1 ·");
+    expect(p).toContain("(steps 1-200 of 450 · pages: r2.1 to r2.3)");
+    expect(p).toContain("#200 Bash");
+    expect(p).not.toContain("#201 Bash");
+    expect(p).not.toContain("all done");
+    expect(p).toContain("Final response and live state: not on this page: the final response and live state are on r2.3 (or r2).");
+    expect(run("view", ["r2.4"], at).err).toContain("r2.4 not found: r2 has 450 steps (r2.1 to r2.3)");
+    expect(run("view", ["r2.0"], at).code).toBe(1); // not a run reference: taken as a session id
+    expect(run("expand", ["r2.x", "1"], at).code).toBe(2);
+  });
+
+  it("expands by run-wide step id and names the right page on a mismatch", () => {
+    expect(run("expand", ["r2", "123"], at).out).toContain("out 123");
+    expect(run("expand", ["r2.1", "123"], at).out).toContain("out 123");
+    expect(run("expand", ["r2.2", "450"], at).err).toContain("step 450 is on r2.3, not on r2.2");
+    expect(run("expand", ["r2", "451"], at).err).toContain("step 451 not found in r2 (last step: 450)");
+  });
+
+  it("reads only the files a command needs", () => {
+    without(["r1", "r2", "r2.1", "r2.2", "r2.3"], () => {
+      const j = JSON.parse(run("sessions", ["--json"], at).out);
+      expect(j.sessions[0]).toMatchObject({ run_count: 2, last_prompt_preview: "the long one" });
+    });
+    without(["r1", "r2.1"], () => expect(run("view", [], at).out).not.toContain("Not readable"));
+    without(["r1", "r2.2", "r2.3"], () => {
+      expect(run("view", ["r2.1"], at).out).toContain("#200 Bash");
+      expect(run("expand", ["r2", "123"], at).out).toContain("out 123");
+    });
+  });
+
+  it("says when a file it needs is unreadable instead of hiding steps", () => {
+    without(["r2.2"], () => {
+      expect(run("view", ["r2.2"], at)).toMatchObject({ code: 1, err: expect.stringContaining("Not readable right now (being rewritten?): r2.2") });
+      expect(run("expand", ["r2", "201"], at).err).toContain("r2.2");
+      const v = run("view", [], at);
+      expect(v.code).toBe(0);
+      expect(v.out).toContain("Not readable right now (being rewritten?): r2.2");
+      expect(v.out).toContain("#450 Bash");
+    });
+    without(["r2"], () => expect(run("view", [], at).out).toMatch(/Not readable right now[^\n]* r2\.[\s\S]*Run r1 ·/));
   });
 });

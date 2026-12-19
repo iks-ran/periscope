@@ -3,6 +3,7 @@
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -72,6 +73,33 @@ describe("hook CLI with the daemon down", () => {
     srv.close();
     expect(r).toMatchObject({ code: 0, stdout: "", stderr: "" });
     expect(r.ms).toBeLessThan(1000);
+  });
+
+  it("sends a placeholder instead of image data, but leaves printed base64 alone", async () => {
+    const ph = path.join(home, "ph-image");
+    fs.mkdirSync(ph);
+    fs.writeFileSync(path.join(ph, "ingest-token"), "x".repeat(40));
+    const bodies: string[] = [];
+    const srv = http.createServer((req, res) => {
+      let b = "";
+      req.on("data", (d) => (b += d));
+      req.on("end", () => {
+        bodies.push(b);
+        res.writeHead(202).end();
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const env = { PERISCOPE_HOME: ph, DAEMON_PORT: String((srv.address() as net.AddressInfo).port), BRIDGE_HOOK_TIMEOUT_MS: "5000" };
+    const b64 = "iVBORw0KGgo".repeat(60_000); // 660k chars: over the per-field cap
+    const post = (tool_name: string, tool_response: unknown) =>
+      runHook(["codex", "PostToolUse"], JSON.stringify({ session_id: "s", cwd: project, tool_name, tool_input: { path: "shot.png" }, tool_response }), env);
+    const r = await post("view_image", [{ type: "input_image", image_url: `data:application/octet-stream;base64,${b64}` }]);
+    await post("shell", b64.slice(0, 5000));
+    srv.close();
+    expect(r).toMatchObject({ code: 0, stdout: "", stderr: "" });
+    expect(bodies[0]!.length).toBeLessThan(1000);
+    expect(JSON.parse(bodies[0]!).tool).toMatchObject({ input: { path: "shot.png" }, output: [{ type: "text", text: "[image omitted: application/octet-stream, ~645 KB base64]" }] });
+    expect(JSON.parse(bodies[1]!).tool.output).toBe(b64.slice(0, 5000));
   });
 
   it("exits 0 on garbage stdin, unknown harness and missing args", async () => {

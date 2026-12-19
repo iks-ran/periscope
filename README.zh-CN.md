@@ -49,7 +49,7 @@
 | 组件 | 运行位置 | 职责 |
 | :--- | :--- | :--- |
 | **`periscope hook`** | 开发机（随事件触发） | 把各 Harness 的 stdin JSON 标准化后 POST 到 `127.0.0.1:47891`。不输出多余 stdout（Antigravity 返回其必需的 JSON），永远 exit `0`，`300 ms` 超时即放弃。 |
-| **`periscope daemon`** | 开发机（常驻服务） | 保存每会话最近 20 轮 run × 200 步（入库脱敏），并快照到 `~/.periscope/state`，重启后不丢失；折叠时间线，按需从本地 transcript 补全字段，并通过 Tailscale 暴露沙箱化的只读工具。 |
+| **`periscope daemon`** | 开发机（常驻服务） | 每会话保存最多 32 MB 历史（入库脱敏；长 run 按每页 200 步分页：`r3.1`、`r3.2` ……），并快照到 `~/.periscope/state`，重启后不丢失；折叠时间线，按需从本地 transcript 补全字段，并通过 Tailscale 暴露沙箱化的只读工具。 |
 | **`periscope hub`** | 常驻 Tailnet 节点 | 双端口隔离：南向 WebSocket（`:8788`）仅绑 Tailscale IP；北向 `/mcp`（`127.0.0.1:8787`）走 `tailscale funnel` + OAuth 2.1。 |
 | **`periscope sessions` / `view` / `expand`** | 开发机（按需运行） | 只读的[本机审查](#本机审查同一台机器)：供同一台机器上的另一个 Agent 使用，直接从磁盘读取 daemon 的快照，不连接 daemon，也不需要 token。 |
 
@@ -170,7 +170,7 @@ instead of applying them blindly.
 | :--- | :--- |
 | `list_sessions` | 列出所有在线主机上的会话、`pairing_token`、`session_key` 和实时 `activity` |
 | `connect_session` | 按 pairing token 或 `host:session_id` 绑定会话，返回元数据和最新一轮 run |
-| `get_run_tui_view` | 返回 prompt、折叠时间线（含 agent 在工具调用之间说的完整原话，显示为 `says:` 行；单次返回超过 32 KB 时较早的会截短）、最终回复、最近 run ID，以及 `in_flight`、`compacting`、`subagents` |
+| `get_run_tui_view` | 返回 prompt、折叠时间线（含 agent 在工具调用之间说的完整原话，显示为 `says:` 行；单次返回超过 32 KB 时较早的会截短）、最终回复、最近 run ID、长 run 的分页（`r3.1`、`r3.2`），以及 `in_flight`、`compacting`、`subagents` |
 | `expand_run_step` | 展开单个步骤完整的脱敏参数、输出及其前面的叙述 |
 | `list_files` | 查看目录树（自动跳过 `.git`、`node_modules` 和敏感文件） |
 | `search_code` | 只读代码搜索（优先 `rg`，无则回退 Node） |

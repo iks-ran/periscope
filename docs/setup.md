@@ -123,9 +123,11 @@ It then sets up the tools for [local review](#6-local-review-same-machine) (`scr
 Both point at `current`, so they follow upgrades and rollbacks. The script never replaces a file or link it did not create; it reports those and leaves them alone. To remove them, delete `~/.local/bin/periscope` and the `periscope-local-auditor` links.
 
 - **Upgrade:** `scripts/install-local.sh --restart` (hooks pick up the new symlink immediately; `--restart` restarts `periscope-daemon` if running as a user systemd service).
-- **Roll back:** `scripts/install-local.sh <older-sha> --restart`.
+- **Roll back:** `scripts/install-local.sh <older-sha> --restart`. Releases from before run pages read only version 1 snapshots, and a session is rewritten as version 2 when it first changes after the upgrade. After such a rollback, rewritten sessions are missing, and if one of them continues, the old release **overwrites its recorded history**. Copy `~/.periscope/state` first if you need it.
 
 Starting the daemon creates `~/.periscope/ingest-token` (`0600`) automatically for local hook authentication. Session state is snapshotted to `~/.periscope/state` (redacted; see [`security.md`](./security.md)), so restarts and upgrades keep recorded runs; on `SIGTERM`/`SIGINT` (e.g. `systemctl --user restart`) the daemon writes pending snapshots before exiting.
+
+**Storage limits:** 32 MB of recorded text per session and 128 MB in total (least recently active sessions are trimmed first), and at most 200 runs per session. Over a limit, inputs and outputs larger than 1 KB are dropped from the oldest steps first; their timeline lines, narration and exit status stay. If that is not enough, the oldest runs go, then the oldest pages of the current run. The newest page of each session is never trimmed.
 
 ### Example `systemd` user unit (Daemon)
 
@@ -204,6 +206,7 @@ periscope expand [<session>] <run_id> <step_id> [--max-chars N]  # one step's fu
 - **Matching:** `sessions` lists sessions whose directory is this one, a subdirectory, a parent (not your home directory or `/`), or in the same git repository, worktrees included. `--all` lists every session.
 - **Choosing a session:** `<session>` is an id or a unique prefix of one. Without it, `view` and `expand` pick the most recently active matching session that is not the caller's own. A session is the caller's own when its id is in the caller's environment, such as Claude Code's `CLAUDE_CODE_SESSION_ID` or Antigravity's `ANTIGRAVITY_CONVERSATION_ID`.
 - **Started by another agent:** a reviewer launched by another agent inherits that agent's id. `view` says it skipped that session, and naming the session views it anyway.
+- **Long runs:** `r3` shows the latest 200 steps of run 3. `r3.1` is always steps 1-200, `r3.2` steps 201-400, and so on. Step numbers count across the whole run, so `periscope expand r3 450` needs no page.
 - **JSON:** add `--json` for machine-readable output.
 
 The commands read the daemon's snapshots in `~/.periscope/state` (`$PERISCOPE_HOME/state`) directly. They do not contact the daemon, need no ingest token, and never change anything. Live state is as of the last snapshot: written about every 1.5 s while an agent works, and at once on Stop.
