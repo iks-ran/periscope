@@ -12,7 +12,7 @@ import { HostInfo } from "./host-info.ts";
 import { SessionPersistence } from "./persist.ts";
 import { agyStepKey, SessionStore } from "./session-store.ts";
 import { gitBranch, handleRpc, type ToolContext } from "./tools.ts";
-import { agyCallState, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "./transcripts.ts";
+import { agyCallState, agyCheckpoints, agyExecResult, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "./transcripts.ts";
 import { HubClient } from "./ws-client.ts";
 
 const MAX_INGEST_BYTES = 8 * 1024 * 1024;
@@ -90,6 +90,12 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
   // agy has no usable PreToolUse, so while an agy session works, the daemon reads its
   // transcript tail to see tool calls (incl. ask_question) that haven't returned yet.
   // One poller per session; backs off 1 s -> 5 s while nothing changes; stops when idle/ended.
+  // The same poll reports compactions, which no agy hook does.
+  const agyCompactions = (session_id: string, file: string): true | undefined => {
+    const found = agyCheckpoints(file);
+    for (const c of found) store.observeAgyCompaction(session_id, c);
+    return found.length ? true : undefined;
+  };
   const agyPollers = new Map<string, NodeJS.Timeout>();
   const pollAgy = (session_id: string, delay = 1000) => {
     if (agyPollers.has(session_id)) return;
@@ -105,6 +111,7 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
           try {
             const { pending, written } = agyCallState(file);
             changed = store.observeAgyPending(session_id, pending, written);
+            agyCompactions(session_id, file);
             // A new running call: show the text written before it (first call of a planner only).
             if (changed)
               for (const c of pending) {
@@ -143,11 +150,18 @@ export async function startDaemon(env: NodeJS.ProcessEnv, log: (m: string) => vo
       const idx = step.step_index;
       if (!store.hasNarration(session.session_id, key)) void retry(() => agyTextBeforeStep(transcript, idx)).then((t) => t && store.setNarration(session.session_id, key, t));
     }
+    // `/compact` is a turn of its own: its row can be written after the last poll, or after Stop.
+    if (ev.kind === "stop" && session.harness === "antigravity") void retry(() => agyCompactions(session.session_id, transcript));
     if (!run) return;
     if (step && session.harness === "antigravity" && step.step_index !== undefined && !step.output) {
       const { run_id } = run;
       const { step_id, tool, step_index } = step;
       void retry(() => agyToolOutput(transcript, step_index, tool)).then((o) => o !== undefined && store.setStepOutput(session.session_id, run_id, step_id, o));
+    }
+    if (step && session.harness === "antigravity" && step.step_index !== undefined) {
+      const { run_id } = run;
+      const { step_id, step_index } = step;
+      void retry(() => agyExecResult(transcript, step_index)).then((r) => r && store.setStepExit(session.session_id, run_id, step_id, r.exit_code, r.failed));
     }
     if (step && session.harness === "codex" && step.use_id?.startsWith("exec-")) {
       const { run_id } = run;

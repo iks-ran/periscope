@@ -65,13 +65,22 @@ function firstMeaningfulLine(output: string): string {
   return hit ?? lines[0] ?? "";
 }
 
+/** agy's run_command result opens with a header ("Command exited with code 1." … "Command output:"): keep what follows. */
+function agyCommandOutput(output: string): string {
+  const banner = /^Command exited with code -?\d+\.\r?$/m.exec(output.slice(0, 4000));
+  if (!banner) return output;
+  const marker = "\nCommand output:\n";
+  const at = output.indexOf(marker, banner.index);
+  return at < 0 ? "" : output.slice(at + marker.length); // no marker: "No output from the command."
+}
+
 function status(step: FoldableStep): string {
   return step.is_error ? "ERROR" : "OK";
 }
 
 function foldBash(step: FoldableStep, i: Obj): string {
   const cmd = s(i.command) ?? s(i.CommandLine) ?? (Array.isArray(i.command) ? i.command.join(" ") : s(i.cmd)) ?? "";
-  // Trusted sources only: a structured exit code (Codex rollout), or the failure banner of a
+  // Trusted sources only: a structured exit code (Codex or agy transcript), or the failure banner of a
   // call the harness itself flagged as failed. A successful call's output is never parsed.
   const code = step.exit_code ?? (step.is_error ? parseExitCode(step.output) : undefined);
   let result: string;
@@ -79,7 +88,7 @@ function foldBash(step: FoldableStep, i: Obj): string {
   else if (step.is_error) result = "ERROR";
   else result = code === 0 ? "EXIT 0" : "OK";
   const failed = step.is_error || (code !== undefined && code !== 0);
-  const detail = failed ? firstMeaningfulLine(step.output) : "";
+  const detail = failed ? firstMeaningfulLine(step.tool === "run_command" ? agyCommandOutput(step.output) : step.output) : "";
   return `"${clip(cmd, 80)}" -> ${result}${detail ? ` (${clip(detail, 60)})` : ""}`;
 }
 

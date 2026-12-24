@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { agyCallState, agyPendingCalls, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "../src/transcripts.ts";
+import { agyCallState, agyCheckpoints, agyExecResult, agyPendingCalls, agyTextBeforeStep, agyToolOutput, allowedTranscript, claudeTextBeforeTool, codexExecResult, codexTextBeforeTool, lastAssistantText, retry, transcriptRoots } from "../src/transcripts.ts";
 
 let home: string;
 const jsonl = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
@@ -155,6 +155,20 @@ describe("agyTextBeforeStep", () => {
     expect(agyTextBeforeStep(f, 7)).toBe("Check 1 done: all fine.");
     expect(agyTextBeforeStep(f, 42)).toBeUndefined();
   });
+
+  it("includes text beside the calls (agy since 2026-12-20): after earlier text steps, first call only", () => {
+    const f = write(".gemini/antigravity-cli/brain/n2/.system_generated/logs/transcript.jsonl", [
+      { step_index: 0, type: "USER_INPUT", content: "go" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "Looking first.", thinking: "private", tool_calls: [{ name: "run_command", args: {} }, { name: "view_file", args: {} }] },
+      { step_index: 2, type: "GENERIC", content: "a" },
+      { step_index: 3, type: "GENERIC", content: "b" },
+      { step_index: 4, type: "PLANNER_RESPONSE", content: "Found it." },
+      { step_index: 5, type: "PLANNER_RESPONSE", content: "Which one?", tool_calls: [{ name: "ask_question", args: {} }] }, // still pending
+    ]);
+    expect(agyTextBeforeStep(f, 2)).toBe("Looking first.");
+    expect(agyTextBeforeStep(f, 3)).toBe("");
+    expect(agyTextBeforeStep(f, 6)).toBe("Found it.\n\nWhich one?"); // never the previous planner's text
+  });
 });
 
 describe("lastAssistantText", () => {
@@ -187,6 +201,17 @@ describe("lastAssistantText", () => {
     ]);
     expect(lastAssistantText("antigravity", path.join(home, dir, "transcript.jsonl"))).toBe("all done");
   });
+
+  it("antigravity: never the previous turn's answer", () => {
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "do x" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "x done" },
+      { step_index: 2, type: "USER_INPUT", content: "do y" },
+    ];
+    const rel = ".gemini/antigravity-cli/brain/c3/.system_generated/logs/transcript.jsonl";
+    expect(lastAssistantText("antigravity", write(rel, rows))).toBeUndefined(); // not written yet: retry
+    expect(lastAssistantText("antigravity", write(rel, [...rows, { step_index: 3, type: "PLANNER_RESPONSE", content: "y done" }]))).toBe("y done");
+  });
 });
 
 describe("agyToolOutput", () => {
@@ -207,6 +232,53 @@ describe("agyToolOutput", () => {
   });
   it("returns undefined when the step isn't written yet", () => {
     expect(agyToolOutput(p(), 9, "x")).toBeUndefined();
+  });
+});
+
+describe("agyCheckpoints", () => {
+  const rel = ".gemini/antigravity-cli/brain/k1/.system_generated/logs/transcript.jsonl";
+  const compact = [
+    { step_index: 0, type: "USER_INPUT", content: "go" },
+    { step_index: 1, type: "PLANNER_RESPONSE", content: "done" },
+    { step_index: 2, type: "USER_INPUT", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>" },
+    { step_index: 3, type: "SYSTEM_MESSAGE", content: "background tasks stopped" },
+    { step_index: 4, type: "CHECKPOINT", source: "SYSTEM", created_at: "2026-12-24T14:57:13Z", content: "# Resuming from a compaction" },
+  ];
+  it("reads a manual compaction of the current turn", () => {
+    expect(agyCheckpoints(write(rel, compact))).toEqual([{ step_index: 4, trigger: "manual", summary: "# Resuming from a compaction", ts: Date.parse("2026-12-24T14:57:13Z") }]);
+  });
+  it("leaves out earlier turns, and doesn't guess the trigger of one the human didn't ask for", () => {
+    const next = [...compact, { step_index: 5, type: "USER_INPUT", content: "<USER_REQUEST>\nwhat does /compact do?\n</USER_REQUEST>" }];
+    expect(agyCheckpoints(write(rel, next))).toEqual([]);
+    expect(agyCheckpoints(write(rel, [...next, { step_index: 6, type: "CHECKPOINT", content: "S" }]))).toEqual([{ step_index: 6, summary: "S" }]);
+  });
+});
+
+describe("agyExecResult", () => {
+  const f = () =>
+    write(".gemini/antigravity-cli/brain/x1/.system_generated/logs/transcript.jsonl", [
+      { step_index: 1, type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: {} }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", exit_code: 2, content: "Command exited with code 2." },
+      { step_index: 3, type: "GENERIC", status: "DONE", exit_code: 0, content: "ok" },
+      { step_index: 4, type: "GENERIC", status: "RUNNING", content: "sent to the background" },
+      { step_index: 5, type: "GENERIC", status: "DONE", content: "Command exited with code 1." },
+    ]);
+  it("reads the structured exit code of a result step", () => {
+    expect(agyExecResult(f(), 2)).toEqual({ exit_code: 2, failed: true });
+    expect(agyExecResult(f(), 3)).toEqual({ exit_code: 0, failed: false });
+  });
+  it("is null (stop retrying) for a written step without one, never parsed from text; undefined until written", () => {
+    expect(agyExecResult(f(), 4)).toBeNull();
+    expect(agyExecResult(f(), 5)).toBeNull();
+    expect(agyExecResult(f(), 1)).toBeNull();
+    expect(agyExecResult(f(), 6)).toBeUndefined();
+  });
+  it("finds a step further back than the small tail", () => {
+    const p = write(".gemini/antigravity-cli/brain/x2/.system_generated/logs/transcript.jsonl", [
+      { step_index: 1, type: "GENERIC", exit_code: 7, content: "" },
+      { step_index: 2, type: "GENERIC", content: "x".repeat(300 * 1024) },
+    ]);
+    expect(agyExecResult(p, 1)).toEqual({ exit_code: 7, failed: true });
   });
 });
 

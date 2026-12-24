@@ -31,6 +31,16 @@ describe("foldStep", () => {
     expect(f("run_command", { CommandLine: "go test ./..." }, "ok")).toBe('#1 run_command  "go test ./..." -> OK');
   });
 
+  it("agy run_command: transcript exit code, with the detail taken from below its header", () => {
+    const line = (output: string, exit_code: number) =>
+      foldStep({ step_id: 1, tool: "run_command", input: { CommandLine: "go test" }, output, is_error: exit_code !== 0, exit_code }, "/p");
+    const head = "Duration: 3s\nCommand exited with code 2.\n\nThere were sandbox errors that may or may not be related to the failure.\n\n";
+    expect(line(`${head}Command output:\nmain.go:3: undefined: x\r\n`, 2)).toBe('#1 run_command  "go test" -> EXIT 2 (main.go:3: undefined: x)');
+    expect(line("Command exited with code 1.\n\nNo output from the command.", 1)).toBe('#1 run_command  "go test" -> EXIT 1');
+    expect(line("plain failure text", 1)).toBe('#1 run_command  "go test" -> EXIT 1 (plain failure text)');
+    expect(line("Command exited with code 0.\n\nCommand output:\nok", 0)).toBe('#1 run_command  "go test" -> EXIT 0');
+  });
+
   it("folds edits with +/- line counts and cwd-relative paths", () => {
     expect(f("Edit", { file_path: "/p/src/auth/token.test.ts", old_string: "a\nb\nc", new_string: "x\ny\nz" }, "", false, 6))
       .toBe("#6 Edit  src/auth/token.test.ts (+3 / -3) -> OK");

@@ -62,9 +62,9 @@
 | **生命周期钩子** | ✅ 原生支持 | ✅ 原生（需 `/hooks` 信任） | ✅ 原生（不挂 `PreToolUse`¹） |
 | **运行中工具 (`in_flight`)** | ✅ `PreToolUse` | ✅ `PreToolUse` | ✅ 轮询 transcript |
 | **待回答提问** | ✅ `AskUserQuestion` | ✅ `request_user_input_async` | ✅ `ask_question` |
-| **上下文压缩 (Compaction)** | ✅ 含原生摘要 | ◐ 仅触发状态（无摘要） | ✕ 宿主未暴露 |
+| **上下文压缩 (Compaction)** | ✅ 含原生摘要 | ◐ 仅触发状态（无摘要） | ◐ 完成后记录，含摘要（取自 transcript） |
 | **子 Agent 追踪** | ✅ 按 agent 聚合统计 | ◐ 按 `agent_id` 配对 | ✅ 按 `rootConversationId` 归并 |
-| **Shell 退出码** | ✅ 原生失败钩子 | ✅ 从 rollout transcript 补齐 | ✅ 原生结果 |
+| **Shell 退出码** | ✅ 原生失败钩子 | ✅ 从 rollout transcript 补齐 | ✅ 从 transcript 补齐 |
 | **会话结束** | ✅ `SessionEnd` | ✅ `SessionEnd` | ◐ 空闲淘汰（12h / 24h） |
 
 <sub>¹ Antigravity 的 `PreToolUse` 没有中性放行返回值（`{}` 会直接拒绝，`allow` 会自动跳过确认弹窗），因此 Periscope 从不挂载该钩子，适配器默认兜底返回 `ask`。各家详细实测记录见 [`docs/harness-adapters.md`](./docs/harness-adapters.md)（英文）。</sub>

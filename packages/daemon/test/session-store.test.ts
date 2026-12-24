@@ -353,6 +353,22 @@ it("agy: a result step written to the transcript ends the entry even without Pos
   expect(st.observeAgyPending("s1", [], [7])).toBe(false); // unknown step: nothing to end
 });
 
+it("agy: a compaction seen in the transcript is recorded once per row, however many calls follow", () => {
+  const st = new SessionStore({ hostName: "h" });
+  const ag = (e: Partial<HookEvent> & Pick<HookEvent, "kind">) => st.ingest({ ...ev(e), harness: "antigravity" });
+  ag({ kind: "user_prompt", prompt: "go" });
+  const seen = { step_index: 4, trigger: "manual", summary: "S".repeat(2048), ts: 1234 };
+  st.observeAgyCompaction("s1", seen);
+  for (let i = 0; i < LIMITS.doneIdsPerSession + 5; i++) ag({ kind: "tool_result", tool: { name: "run_command", input: {}, output: "ok", is_error: false, step_index: 10 + i } });
+  st.observeAgyCompaction("s1", seen);
+  st.observeAgyCompaction("s1", { step_index: 900, summary: "" });
+  st.observeAgyCompaction("nope", seen); // unknown session: ignored
+  const steps = st.get("s1")!.runs[0]!.steps.filter((s) => s.tool === "Compact");
+  expect(steps.map((s) => s.line)).toEqual(["#1 Compact  [manual] -> summary 2.0 KB", `#${LIMITS.doneIdsPerSession + 7} Compact  [?] -> no summary from harness`]);
+  expect(steps[0]).toMatchObject({ ts: 1234, step_index: 4 });
+  expect(st.get("nope")).toBeUndefined();
+});
+
 describe("antigravity subagent metadata (joined by conversation id)", () => {
   const ag = (e: Partial<HookEvent> & Pick<HookEvent, "kind">) => ({ ...ev(e), harness: "antigravity" as const });
   const invoke = (child: string) =>

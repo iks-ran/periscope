@@ -51,7 +51,7 @@ export interface Step {
   output: string;
   output_truncated: boolean;
   output_meta?: { count?: number };
-  /** Exit code recovered from the transcript (Codex shell calls). */
+  /** Exit code recovered from the transcript (Codex and agy shell calls). */
   exit_code?: number;
   is_error: boolean;
   ts: number;
@@ -685,6 +685,24 @@ export class SessionStore {
     return changed;
   }
 
+  /**
+   * agy: a compaction found in the transcript (no hook reports it) becomes a Compact step, once
+   * per CHECKPOINT row. The row's index is kept on the step, so this also holds after a restart.
+   */
+  observeAgyCompaction(session_id: string, c: { step_index: number; trigger?: string; summary: string; ts?: number }): void {
+    const rec = this.sessions.get(session_id);
+    if (!rec || rec.runs.some((r) => r.steps.some((s) => s.tool === "Compact" && s.step_index === c.step_index))) return;
+    const { step } = this.ingest({
+      harness: rec.harness,
+      session_id,
+      cwd: rec.cwd,
+      ts: c.ts ?? Date.now(),
+      kind: "compact",
+      compact: { phase: "done", trigger: c.trigger, summary: c.summary || undefined },
+    });
+    if (step) step.step_index = c.step_index;
+  }
+
   /** Late output from transcript enrichment. */
   setStepOutput(session_id: string, run_id: string, step_id: number, output: string): void {
     const rec = this.sessions.get(session_id);
@@ -701,7 +719,7 @@ export class SessionStore {
     this.dirty(rec, [...this.enforceLimits(rec), stepPage(run!, step)]);
   }
 
-  /** Late exit status from transcript enrichment (Codex shell calls). */
+  /** Late exit status from transcript enrichment (Codex and agy shell calls). */
   setStepExit(session_id: string, run_id: string, step_id: number, exit_code: number, failed: boolean): void {
     const rec = this.sessions.get(session_id);
     const run = rec?.runs.find((r) => r.run_id === run_id);

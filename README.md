@@ -62,9 +62,9 @@ Hook payloads and transcript formats differ heavily across harnesses. Periscope 
 | **Lifecycle hooks** | ✅ Native | ✅ Native (trust via `/hooks`) | ✅ Native (`PreToolUse` omitted¹) |
 | **Live `in_flight` calls** | ✅ `PreToolUse` | ✅ `PreToolUse` | ✅ Transcript polling |
 | **Pending questions** | ✅ `AskUserQuestion` | ✅ `request_user_input_async` | ✅ `ask_question` |
-| **Compaction tracking** | ✅ + native summary | ◐ Trigger only (no summary) | ✕ Not exposed |
+| **Compaction tracking** | ✅ + native summary | ◐ Trigger only (no summary) | ◐ When finished, with summary (from transcript) |
 | **Subagent tracking** | ✅ Tallied per agent | ◐ Paired by `agent_id` | ✅ Folded via `rootConversationId` |
-| **Shell exit codes** | ✅ Native failure hook | ✅ From rollout transcript | ✅ Native result |
+| **Shell exit codes** | ✅ Native failure hook | ✅ From rollout transcript | ✅ From transcript |
 | **Session end** | ✅ `SessionEnd` | ✅ `SessionEnd` | ◐ Idle eviction (12h / 24h) |
 
 <sub>¹ Antigravity has no neutral `PreToolUse` response (`{}` denies, `allow` auto-approves), so Periscope never hooks it and keeps the adapter's fail-safe at `ask`. Full field-level notes: [`docs/harness-adapters.md`](./docs/harness-adapters.md).</sub>

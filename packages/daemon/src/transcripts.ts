@@ -2,7 +2,9 @@
  * Recover data that hooks don't carry, from harness transcripts (JSONL):
  *  - final assistant response (Claude Code / Codex when last_assistant_message is absent; always for agy),
  *  - narration: assistant text written before each tool call (Claude Code, Codex commentary,
- *    agy mid-turn text steps),
+ *    agy text beside a call or in mid-turn text steps),
+ *  - shell exit codes (Codex, agy: their hooks don't flag a failed command),
+ *  - Antigravity compactions (no hook reports them),
  *  - Antigravity tool output (its PostToolUse hook has no result field).
  *
  * transcript_path arrives over the loopback ingest, so it is only honoured when it
@@ -101,6 +103,9 @@ export function lastAssistantText(harness: Harness, file: string): string | unde
     if (!isO(r)) continue;
     let text = "";
     if (harness === "antigravity") {
+      // Only this turn's answer: a turn can end without one (`/compact`), and Stop can come
+      // before the answer is written (then undefined, so `retry` keeps looking).
+      if (r.type === "USER_INPUT") return undefined;
       if (r.type === "PLANNER_RESPONSE" && !(Array.isArray(r.tool_calls) && r.tool_calls.length)) text = textOfContent(r.content);
     } else if (harness === "codex") {
       const p = r.payload;
@@ -221,11 +226,11 @@ function codexWalk(rows: unknown[], useId: string): { text: string; complete: bo
 }
 
 /**
- * Antigravity: visible text written before the call whose result is `resultStep`. agy never
- * puts text beside tool calls (only private `thinking`); it writes separate text-only
- * PLANNER_RESPONSE steps mid-turn. A planner at k with N calls has results k+1..k+N, so the
- * text belongs to the planner's first call (result k+1); its other calls get "". Same
- * return contract as claudeTextBeforeTool.
+ * Antigravity: visible text written before the call whose result is `resultStep`. It comes as
+ * separate text-only PLANNER_RESPONSE steps mid-turn and/or (seen since 2026-12-20) as
+ * `content` beside the planner's own tool_calls; `thinking` is private and never used. A
+ * planner at k with N calls has results k+1..k+N, so the text belongs to the planner's first
+ * call (result k+1); its other calls get "". Same return contract as claudeTextBeforeTool.
  */
 export function agyTextBeforeStep(file: string, resultStep: number): string | undefined {
   const full = agyFull(file);
@@ -241,7 +246,8 @@ function agyWalk(all: unknown[], resultStep: number): { text: string; complete: 
     const n = calls(r);
     if (!n || typeof r.step_index !== "number" || r.step_index >= resultStep || r.step_index + n < resultStep) continue;
     if (resultStep !== r.step_index + 1) return { text: "", complete: true };
-    const texts: string[] = [];
+    const own = textOfContent(r.content); // beside the calls: the last thing said before them
+    const texts: string[] = own.trim() ? [own] : [];
     for (let j = i - 1; j >= 0; j--) {
       const q = rows[j]!;
       if (q.type === "USER_INPUT" || calls(q)) return { text: texts.join("\n\n"), complete: true };
@@ -273,6 +279,47 @@ export function agyToolOutput(file: string, stepIdx: number, toolName: string): 
     if (res && res.type === "GENERIC") return text(res);
   }
   return undefined;
+}
+
+/**
+ * agy reports a failed command as a normal result: the hook's `error` stays empty and only the
+ * transcript's GENERIC result row has a structured `exit_code` (run_command, seen since
+ * 2026-12-13). undefined = the row isn't written yet (`retry` keeps looking); null = it is, but
+ * without an exit code (another tool, an older agy, or a command sent to the background, whose
+ * code never reaches this row).
+ */
+export function agyExecResult(file: string, resultStep: number): { exit_code: number; failed: boolean } | null | undefined {
+  const full = agyFull(file);
+  for (const bytes of [256 * 1024, TAIL_BYTES]) {
+    const row = readJsonlTail(full, bytes).find((r): r is O => isO(r) && r.step_index === resultStep);
+    if (row) return row.type === "GENERIC" && typeof row.exit_code === "number" ? { exit_code: row.exit_code, failed: row.exit_code !== 0 } : null;
+  }
+  return undefined;
+}
+
+export interface AgyCheckpoint {
+  step_index: number;
+  /** "manual" when the turn's prompt is `/compact`; otherwise unknown (never guessed). */
+  trigger?: "manual";
+  summary: string;
+  ts?: number;
+}
+
+/**
+ * agy compactions of the current turn. No hook reports them, but a finished one leaves a
+ * CHECKPOINT row whose content is the summary that replaces the history (seen for `/compact`,
+ * 2026-12-23/24). Rows of earlier turns are left out: they were reported in their own turn, or
+ * happened before periscope watched the session.
+ */
+export function agyCheckpoints(file: string, tailBytes = 256 * 1024): AgyCheckpoint[] {
+  const rows = readJsonlTail(agyFull(file), tailBytes).filter(isO);
+  const from = rows.findLastIndex((r) => r.type === "USER_INPUT");
+  const manual = from >= 0 && /^\s*(?:<USER_REQUEST>\s*)?\/compact(?:\s|<|$)/.test(textOfContent(rows[from]!.content));
+  return rows.slice(from + 1).flatMap((r) => {
+    if (r.type !== "CHECKPOINT" || typeof r.step_index !== "number") return [];
+    const ts = typeof r.created_at === "string" ? Date.parse(r.created_at) : NaN;
+    return [{ step_index: r.step_index, ...(manual ? { trigger: "manual" as const } : {}), summary: textOfContent(r.content), ...(Number.isFinite(ts) ? { ts } : {}) }];
+  });
 }
 
 export interface AgyPendingCall {
